@@ -4051,6 +4051,12 @@ const XP_WRITE_SOURCES = [
   'effort_bonus', 'rsvp_going',
   'first_goal', 'first_assist', 'first_save', 'first_clean_sheet',
   'first_potm', 'perfect_attendance', 'streak_milestone',
+  // 3+ goals in a single real game. Was wired on the client from
+  // XP Phase 1 (2026-07-10) but silently rejected here as
+  // invalid_source until this entry landed — every coach's
+  // hat-trick call bounced with `.catch(warn)` and no badge was
+  // stamped. Add+backfill lives in scripts/backfill-hat-trick-badges.ts.
+  'hat_trick',
   // Player tapped "Got it" on a coach-assigned gametape clip. Single-earn
   // per (clip, player) via deterministic sourceRef `clip-{clipId}-{pid}`.
   'gametape_watched',
@@ -4074,6 +4080,10 @@ const PER_SOURCE_DAILY_CAP: Partial<Record<XpWriteSource, number>> = {
   first_potm: 150,
   perfect_attendance: 200,
   streak_milestone: 400,
+  // badgeMeta xp=150 per earn; cap matches so a single real-game grant
+  // lands and double-taps can't mint more. Once-ever idempotency comes
+  // from the `hat_trick-{playerId}-{gameId}` sourceRef.
+  hat_trick: 150,
   // Belt against pathological spam — sourceRef `clip-{clipId}-{pid}` is
   // the real idempotency guard (rewatch/race no-op via AlreadyExistsError).
   // 30 XP = 10 clips worth of headroom in a single Denver day.
@@ -4119,6 +4129,9 @@ const SOURCE_CONFIG_KEY: Partial<Record<XpWriteSource, string>> = {
   first_potm: 'firstPotm',
   perfect_attendance: 'perfectAttendance',
   streak_milestone: 'streaks',
+  // Mirrors XP_SOURCE_LABELS['hatTrick'] in src/utils/xpSource.ts —
+  // the key CoachXpConfig writes when a coach toggles the chip off.
+  hat_trick: 'hatTrick',
   gametape_watched: 'gametape',
 };
 
@@ -4137,6 +4150,7 @@ const SOURCE_COARSE_FALLBACK: Partial<Record<XpWriteSource, string>> = {
   first_potm: 'badges',
   perfect_attendance: 'badges',
   streak_milestone: 'badges',
+  hat_trick: 'badges',
   // coach_live, coach_whisper, kudos_coach_convert, practice_attendance,
   // game_attendance, effort_bonus — no coarse fallback (Ship 2/3 keys).
 };
@@ -4148,6 +4162,11 @@ const SOURCE_COARSE_FALLBACK: Partial<Record<XpWriteSource, string>> = {
 const ACHIEVEMENT_SOURCES: ReadonlySet<string> = new Set([
   'first_goal', 'first_assist', 'first_save', 'first_clean_sheet',
   'first_potm', 'perfect_attendance', 'streak_milestone',
+  // Once-ever per-player via sourceRef `hat_trick-{pid}-{gameId}` —
+  // the deterministic id is the idempotency guard so a re-run on the
+  // same game is a no-op (and a repeat hat-trick in a different game
+  // is blocked upstream by the client's existing-badges check).
+  'hat_trick',
   // Forces sourceRef required on /xp/log-grant; the deterministic
   // `clip-{clipId}-{pid}` id is the only guard against a rewatch
   // double-credit.
@@ -4163,6 +4182,7 @@ const KNOWN_BADGE_SLUGS: ReadonlySet<string> = new Set([
   'first_potm', 'perfect_attendance',
   'streak_5', 'streak_10', 'streak_25', 'streak_50', 'streak_100',
   'coach_pick',
+  'hat_trick',
 ]);
 
 // Regex for the streak_N slugs the streak_milestone source may stamp.
@@ -4836,11 +4856,14 @@ async function handleXpLogGrant(req: Request, env: Env, payload: any): Promise<R
     if (NON_COACH_ALLOWED_SOURCES.has(source)) {
       return json({ ok: false, error: 'badge_not_allowed_for_source' }, 400);
     }
-    // First-* + perfect_attendance: slug MUST equal source string.
+    // First-* + perfect_attendance + hat_trick: slug MUST equal source
+    // string. hat_trick is the only non-"first_"/"perfect_" single-earn
+    // source that stamps the matching badge (see ACHIEVEMENT_SOURCES).
     if (
       source === 'first_goal' || source === 'first_assist' ||
       source === 'first_save' || source === 'first_clean_sheet' ||
-      source === 'first_potm' || source === 'perfect_attendance'
+      source === 'first_potm' || source === 'perfect_attendance' ||
+      source === 'hat_trick'
     ) {
       if (slug !== source) {
         return json({ ok: false, error: 'badge_not_allowed_for_source' }, 400);

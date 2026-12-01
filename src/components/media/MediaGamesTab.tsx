@@ -133,14 +133,28 @@ const GameCard: React.FC<GameCardProps> = ({ event, fullGame, clips, team, playe
         : (fullGame.thumbnailUrl || ''))
     : '';
 
-  // Result parsing — "W 4-0" → { ours: 4, theirs: 0 }. Falls back to
-  // score-unknown when the coach hasn't stamped a result.
+  // Result parsing — "W 4-0" → { ours: 4, theirs: 0 }. Order of sources:
+  // 1) full_game.result (recorded via FullGames upload / GameDay finalize)
+  // 2) event.result ("W 3-1" stamped by FinalScorePanel for past games
+  //    the coach didn't run through the live tracker)
+  // 3) event.ourScore + event.oppScore (raw numbers — same source,
+  //    used as a fallback if the result string is malformed)
+  // Falls back to score-unknown when nothing stamped it.
   const score = useMemo(() => {
-    if (!fullGame?.result) return null;
-    const m = String(fullGame.result).match(/(\d+)\s*[-–]\s*(\d+)/);
-    if (!m) return null;
-    return { ours: Number(m[1]), theirs: Number(m[2]) };
-  }, [fullGame]);
+    const parse = (raw: unknown) => {
+      if (!raw) return null;
+      const m = String(raw).match(/(\d+)\s*[-–]\s*(\d+)/);
+      return m ? { ours: Number(m[1]), theirs: Number(m[2]) } : null;
+    };
+    const fromFg = parse(fullGame?.result);
+    if (fromFg) return fromFg;
+    const fromEventStr = parse(event?.result);
+    if (fromEventStr) return fromEventStr;
+    const o = Number(event?.ourScore);
+    const t = Number(event?.oppScore);
+    if (Number.isFinite(o) && Number.isFinite(t)) return { ours: o, theirs: t };
+    return null;
+  }, [fullGame, event]);
 
   const fullGameLength = fullGame?.videoDurationSeconds
     ? `${Math.floor(fullGame.videoDurationSeconds / 60)}:${String(Math.floor(fullGame.videoDurationSeconds % 60)).padStart(2, '0')}`

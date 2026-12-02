@@ -35,7 +35,18 @@ function coerceTeamTimestamps(t: any): any {
 }
 
 interface TeamContextType {
+  /** Active teams visible everywhere (switcher, dashboards, routes).
+   *  Archived teams are NOT here — see archivedTeams. Patrick
+   *  2026-12-02: 'archive should keep stats for player, but not be
+   *  accessible to parent or seen. maybe a club admin should be able
+   *  to go back into an archived team for data purposes.' */
   teams: Team[];
+  /** Archived teams. Empty for anyone who isn't a club admin — parents
+   *  and players shouldn't see the ghost of a team that was archived.
+   *  Club admins get the full list so they can restore / read stats
+   *  via the AdminTeams page. The main selector ignores this list;
+   *  only admin surfaces consume it. */
+  archivedTeams: Team[];
   selectedTeamId: string;
   selectedTeam: Team | null;
   setSelectedTeamId: (teamId: string) => void;
@@ -56,6 +67,7 @@ export const useTeam = () => {
 export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { userData } = useAuth();
   const [teams, setTeams] = useState<Team[]>([]);
+  const [archivedTeams, setArchivedTeams] = useState<Team[]>([]);
   const [selectedTeamId, setSelectedTeamIdState] = useState<string>('');
   const [selectedTeam, setSelectedTeam] = useState<Team | null>(null);
   const [loading, setLoading] = useState(true);
@@ -182,29 +194,26 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } catch (err) {
           console.error('Error loading club teams for admin:', err);
         }
-        // Sort: active first (alpha), archived last (alpha). Keeps
-        // archived reachable for historical stat lookups while not
-        // pushing them in your face. Patrick 2026-06-25: 'i have
-        // my two archived teams, but they need to just hold their
-        // stat data.'
-        teamDocs.sort((a, b) => {
-          const aArchived = a.isActive === false;
-          const bArchived = b.isActive === false;
-          if (aArchived !== bArchived) return aArchived ? 1 : -1;
-          return (a.name || '').localeCompare(b.name || '');
-        });
-        setTeams(teamDocs);
-        const allIds = teamDocs.map((t) => t.id);
-        const activeIds = teamDocs.filter(t => t.isActive !== false).map(t => t.id);
-        if (!selectedTeamId || !allIds.includes(selectedTeamId)) {
+        // Split active (publishable everywhere) from archived (admin-only
+        // surfaces). Patrick 2026-12-02: 'archive should keep stats for
+        // player, but not be accessible to parent or seen.' Club admins
+        // still need archived teams reachable so they can pull stats or
+        // restore — but they're carried in a separate field, not mixed
+        // into `teams`, so the switcher and dashboards don't need to
+        // know they exist.
+        teamDocs.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        const activeTeamDocs = teamDocs.filter((t) => t.isActive !== false);
+        const archivedTeamDocs = teamDocs.filter((t) => t.isActive === false);
+        setTeams(activeTeamDocs);
+        setArchivedTeams(archivedTeamDocs);
+        const activeIds = activeTeamDocs.map((t) => t.id);
+        if (!selectedTeamId || !activeIds.includes(selectedTeamId)) {
           const stored = localStorage.getItem('selectedTeamId');
-          // Stored selection wins even if archived (user explicitly
-          // navigated there). Otherwise auto-select an ACTIVE team.
-          if (stored && allIds.includes(stored)) {
+          if (stored && activeIds.includes(stored)) {
             setSelectedTeamIdState(stored);
           } else {
             const own = userTeamIds.find((id) => activeIds.includes(id));
-            setSelectedTeamIdState(own || activeIds[0] || allIds[0] || '');
+            setSelectedTeamIdState(own || activeIds[0] || '');
           }
         }
         return;
@@ -261,34 +270,36 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
-      // Keep archived teams in the selector but pushed to the bottom.
-      // Patrick: 'i have my two archived teams, but they need to just
-      // hold their stat data.' Hidden entirely makes their stats
-      // unreachable; sorted-last + UI-de-emphasized in the dropdown
-      // is the right compromise. Auto-select still prefers ACTIVE.
-      // Coerce nested config Timestamps → Dates before final publish
-      // (mirrors the club-admin projection above). Ensures downstream
-      // consumers get a stable shape regardless of which projection
-      // fetched the team.
+      // Non-admin split:
+      //   - Parents/players (not on coachIds) never see archived teams.
+      //   - Coaches of an archived team still see it in the archived
+      //     list so they can restore it from /teams. Patrick's rule
+      //     ("not accessible to parent or seen") is scoped to parents
+      //     and players; locking a solo coach out of their own retired
+      //     roster would strand them.
       for (let i = 0; i < teamDocs.length; i++) teamDocs[i] = coerceTeamTimestamps(teamDocs[i]) as Team;
-      teamDocs.sort((a, b) => {
-        const aArchived = a.isActive === false;
-        const bArchived = b.isActive === false;
-        if (aArchived !== bArchived) return aArchived ? 1 : -1;
-        return (a.name || '').localeCompare(b.name || '');
+      teamDocs.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      const uid = (userData as any)?.uid;
+      const activeTeamDocs = teamDocs.filter((t) => t.isActive !== false);
+      const archivedForCoach = teamDocs.filter((t) => {
+        if (t.isActive !== false) return false;
+        const coachIds: string[] = Array.isArray(t.coachIds) ? t.coachIds : [];
+        const managerIds: string[] = Array.isArray((t as any).managerIds) ? (t as any).managerIds : [];
+        const asstIds: string[] = Array.isArray(t.assistantCoachIds) ? t.assistantCoachIds : [];
+        return !!uid && (coachIds.includes(uid) || managerIds.includes(uid) || asstIds.includes(uid));
       });
-      setTeams(teamDocs);
-      const allIds = teamDocs.map((t) => t.id);
-      const activeIds = teamDocs.filter(t => t.isActive !== false).map(t => t.id);
+      setTeams(activeTeamDocs);
+      setArchivedTeams(archivedForCoach);
+      const activeIds = activeTeamDocs.map((t) => t.id);
 
-      if (!selectedTeamId || !allIds.includes(selectedTeamId)) {
+      if (!selectedTeamId || !activeIds.includes(selectedTeamId)) {
         const stored = localStorage.getItem('selectedTeamId');
-        if (stored && allIds.includes(stored)) {
+        if (stored && activeIds.includes(stored)) {
           setSelectedTeamIdState(stored);
         } else if (activeIds.length > 0) {
           setSelectedTeamIdState(activeIds[0]);
-        } else if (allIds.length > 0) {
-          setSelectedTeamIdState(allIds[0]);
+        } else {
+          setSelectedTeamIdState('');
         }
       }
     } catch (error) {
@@ -345,12 +356,13 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // is the single biggest source of the Dugout scroll-freeze.
   const value = useMemo<TeamContextType>(() => ({
     teams,
+    archivedTeams,
     selectedTeamId,
     selectedTeam,
     setSelectedTeamId,
     refreshTeams: loadTeams,
     loading,
-  }), [teams, selectedTeamId, selectedTeam, loadTeams, loading]);
+  }), [teams, archivedTeams, selectedTeamId, selectedTeam, loadTeams, loading]);
 
   return (
     <TeamContext.Provider value={value}>

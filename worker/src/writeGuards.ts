@@ -38,6 +38,7 @@ import {
   getDocument,
   patchDocument,
   createDocument,
+  deleteDocument,
   runQuery,
   commitDocumentTransforms,
   FirestoreDoc,
@@ -2397,6 +2398,105 @@ async function handleTeamsRestore(req: Request, env: Env, payload: any): Promise
   await requireCoachOrClubAdminOfTeam(req, env, teamId);
   const { pid, sa } = projectAndSA(env);
   await patchDocument(pid, `teams/${teamId}`, { isActive: true, archivedAt: null }, sa);
+  return json({ ok: true });
+}
+
+// ────────────────────────────────────────────────────────────────
+// /teams/count-attached — pre-flight for /teams/delete. Returns the
+// count of players, events, and stats rows that reference this team
+// so the client can show "This team has 12 players and 4 events — you
+// can't delete it, but you can archive it" before anyone taps a scary
+// button. Cheap (bounded queries), coach-or-admin gated.
+// Body: { teamId }
+// Response: { ok: true, players, events, stats }
+// ────────────────────────────────────────────────────────────────
+async function handleTeamsCountAttached(req: Request, env: Env, payload: any): Promise<Response> {
+  const teamId = String(payload?.teamId || '');
+  if (!teamId) return json({ ok: false, error: 'team_id_required' }, 400);
+  await requireCoachOrClubAdminOfTeam(req, env, teamId);
+  const { pid, sa } = projectAndSA(env);
+  const [playersPrimary, playersSecondary, events, stats] = await Promise.all([
+    runQuery(pid, 'players', [{ field: 'teamId', op: 'EQUAL', value: teamId }], sa, 1),
+    runQuery(pid, 'players', [{ field: 'teamIds', op: 'ARRAY_CONTAINS', value: teamId }], sa, 1),
+    runQuery(pid, 'events', [{ field: 'teamId', op: 'EQUAL', value: teamId }], sa, 1),
+    runQuery(pid, 'stats', [{ field: 'teamId', op: 'EQUAL', value: teamId }], sa, 1),
+  ]);
+  // Each query capped to 1 — we only need to know "any" vs "none" for
+  // the delete gate. If any surface comes back non-empty, the client
+  // won't delete; the exact count isn't shown, we return booleans+flag.
+  return json({
+    ok: true,
+    hasPlayers: playersPrimary.length > 0 || playersSecondary.length > 0,
+    hasEvents: events.length > 0,
+    hasStats: stats.length > 0,
+  });
+}
+
+// ────────────────────────────────────────────────────────────────
+// /teams/delete — HARD delete. Refuses if any players, events, or
+// stats reference this team; the client should offer Archive in
+// that case. Also strips the team from every user doc's teamIds
+// array and deletes any coach_invites still pointing at it so no
+// claim lands on a ghost team later.
+// Body: { teamId }
+// Response: { ok: true } or { ok: false, error, hasPlayers?, hasEvents?, hasStats? }
+// ────────────────────────────────────────────────────────────────
+async function handleTeamsDelete(req: Request, env: Env, payload: any): Promise<Response> {
+  const teamId = String(payload?.teamId || '');
+  if (!teamId) return json({ ok: false, error: 'team_id_required' }, 400);
+  await requireCoachOrClubAdminOfTeam(req, env, teamId);
+  const { pid, sa } = projectAndSA(env);
+
+  // Pre-flight: refuse if any user-facing data still points here. We
+  // check players (primary + shared), events, and stats. Keeping the
+  // limit small — we only need existence, not totals. If any surface
+  // is non-empty the client should route the user to Archive instead.
+  const [playersPrimary, playersSecondary, events, stats] = await Promise.all([
+    runQuery(pid, 'players', [{ field: 'teamId', op: 'EQUAL', value: teamId }], sa, 1),
+    runQuery(pid, 'players', [{ field: 'teamIds', op: 'ARRAY_CONTAINS', value: teamId }], sa, 1),
+    runQuery(pid, 'events', [{ field: 'teamId', op: 'EQUAL', value: teamId }], sa, 1),
+    runQuery(pid, 'stats', [{ field: 'teamId', op: 'EQUAL', value: teamId }], sa, 1),
+  ]);
+  const hasPlayers = playersPrimary.length > 0 || playersSecondary.length > 0;
+  const hasEvents = events.length > 0;
+  const hasStats = stats.length > 0;
+  if (hasPlayers || hasEvents || hasStats) {
+    return json({ ok: false, error: 'team_has_data', hasPlayers, hasEvents, hasStats }, 409);
+  }
+
+  // Load the team to find its creator + coachIds so we can strip the
+  // teamId from every user doc that references it. Without this, a
+  // user could reload and still see a ghost team in their teamIds
+  // array (which TeamContext would try to load and fail silently).
+  const team = await getDocument(pid, `teams/${teamId}`, sa).catch(() => null);
+  const coachIds: string[] = Array.isArray(team?.data?.coachIds) ? team!.data.coachIds : [];
+  const managerIds: string[] = Array.isArray(team?.data?.managerIds) ? team!.data.managerIds : [];
+  const assistantCoachIds: string[] = Array.isArray(team?.data?.assistantCoachIds) ? team!.data.assistantCoachIds : [];
+  const parentIds: string[] = Array.isArray(team?.data?.parentIds) ? team!.data.parentIds : [];
+  const touchedUids = Array.from(new Set([...coachIds, ...managerIds, ...assistantCoachIds, ...parentIds].filter(Boolean)));
+
+  // Strip teamId from each referenced user's teamIds array. arrayRemove
+  // is a no-op when the id isn't there, so this is safe even if some
+  // user docs are already consistent.
+  await Promise.all(touchedUids.map((uid) => commitDocumentTransforms(
+    pid, `users/${uid}`,
+    [{ fieldPath: 'teamIds', kind: 'arrayRemove', value: teamId }],
+    null, sa,
+  ).catch((err) => console.warn('[teams/delete] user teamIds strip failed', uid, (err as Error).message))));
+
+  // Delete any coach_invites still pointing at this team so a late
+  // tap on an invite link doesn't resurrect a ghost membership.
+  const invites = await runQuery(pid, 'coach_invites', [{ field: 'teamId', op: 'EQUAL', value: teamId }], sa, 100).catch(() => []);
+  await Promise.all(invites.map((inv) => deleteDocument(pid, `coach_invites/${inv.id}`, sa).catch((err) => console.warn('[teams/delete] invite delete failed', inv.id, (err as Error).message))));
+
+  // Finally delete the team doc itself.
+  await deleteDocument(pid, `teams/${teamId}`, sa);
+
+  // Refresh custom claims for every touched user so their teamIds
+  // claim no longer references the deleted team (matches the pattern
+  // used on add-coach / remove-coach).
+  for (const uid of touchedUids) refreshClaimsForUid(uid, pid, sa);
+
   return json({ ok: true });
 }
 
@@ -6427,6 +6527,8 @@ export async function routeWriteGuard(
     case '/teams/transfer-head':   return handleTeamsTransferHead(req, env, payload);
     case '/teams/archive':         return handleTeamsArchive(req, env, payload);
     case '/teams/restore':         return handleTeamsRestore(req, env, payload);
+    case '/teams/count-attached':  return handleTeamsCountAttached(req, env, payload);
+    case '/teams/delete':          return handleTeamsDelete(req, env, payload);
     case '/teams/set-staff-permissions': return handleTeamsSetStaffPermissions(req, env, payload);
     case '/teams/set-staff-role':  return handleTeamsSetStaffRole(req, env, payload);
     case '/users/approve':         return handleUsersApprove(req, env, payload);

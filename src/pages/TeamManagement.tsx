@@ -18,7 +18,7 @@ import { useActiveSeason } from '../hooks/useActiveSeason';
 
 const TeamManagement: React.FC = () => {
   const { userData } = useAuth();
-  const { teams, refreshTeams, selectedTeamId, setSelectedTeamId } = useTeam();
+  const { teams, archivedTeams, refreshTeams, selectedTeamId, setSelectedTeamId } = useTeam();
   const { createTeam, updateTeam, updateDocument, getDocuments, getCoachInvitesByTeam, getPlayersByTeam, getUsersByTeam, deleteDocument } = useFirestore();
 
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -880,31 +880,74 @@ const TeamManagement: React.FC = () => {
                     </button>
                   )}
                   {(team as any).isActive !== false && (
-                    <button
-                      onClick={async (e) => {
-                        e.stopPropagation();
-                        const playerCount = allPlayers.filter(p => p.teamId === team.id || p.teamIds?.includes(team.id)).length;
-                        const msg = `Archive "${team.name}"?\n\n• It'll be hidden from the active team selector and dashboards.\n• All ${playerCount} players' stats, clips, chats, and events stay accessible.\n• Parents and players can still view their historical content.\n• You can restore the team later.`;
-                        if (!window.confirm(msg)) return;
-                        try {
-                          const { workerFetch } = await import('../utils/workerFetch');
-                          const res = await workerFetch('/teams/archive', {
-                            method: 'POST',
-                            body: JSON.stringify({ teamId: team.id }),
-                          });
-                          const data: any = await res.json().catch(() => ({}));
-                          if (!res.ok || !data?.ok) throw new Error(data?.error || `archive-${res.status}`);
-                          await refreshTeams();
-                        } catch (err) {
-                          console.error('Archive team failed:', err);
-                          alert('Could not archive the team. Please try again.');
-                        }
-                      }}
-                      className="flex-1 bg-rose-500/15 hover:bg-rose-500/20 text-rose-300 px-3 py-2 rounded-lg text-sm font-medium transition-colors"
-                      title="Hide team from active rosters; history is preserved"
-                    >
-                      Archive
-                    </button>
+                    <>
+                      <button
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          const playerCount = allPlayers.filter(p => p.teamId === team.id || p.teamIds?.includes(team.id)).length;
+                          // Copy update 2026-12-02: archived teams are
+                          // now hidden from parents and players, not
+                          // only from dashboards. Reflect that in the
+                          // confirm so coaches don't tell a parent
+                          // "you'll still see it" and then surprise
+                          // them.
+                          const msg = `Archive "${team.name}"?\n\n• Hidden from parents, players, coaches, and dashboards.\n• All ${playerCount} players' stats stay saved on their profile.\n• Club admins can reach it later from /admin/teams to restore or review.`;
+                          if (!window.confirm(msg)) return;
+                          try {
+                            const { workerFetch } = await import('../utils/workerFetch');
+                            const res = await workerFetch('/teams/archive', {
+                              method: 'POST',
+                              body: JSON.stringify({ teamId: team.id }),
+                            });
+                            const data: any = await res.json().catch(() => ({}));
+                            if (!res.ok || !data?.ok) throw new Error(data?.error || `archive-${res.status}`);
+                            await refreshTeams();
+                          } catch (err) {
+                            console.error('Archive team failed:', err);
+                            alert('Could not archive the team. Please try again.');
+                          }
+                        }}
+                        className="flex-1 bg-amber-500/15 hover:bg-amber-500/20 text-amber-300 px-3 py-2 rounded-lg text-sm font-medium transition-colors"
+                        title="Hide team from everyone; stats on each player stay saved"
+                      >
+                        Archive
+                      </button>
+                      {/* Delete button — worker refuses if there's any
+                          attached data, in which case we surface the
+                          Archive path instead. Safe to show always;
+                          the server is the gate. */}
+                      <button
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          if (!window.confirm(`Delete "${team.name}" permanently?\n\nThis cannot be undone. If the team has any players, events, or stats you'll be offered Archive instead.`)) return;
+                          try {
+                            const { workerFetch } = await import('../utils/workerFetch');
+                            const res = await workerFetch('/teams/delete', {
+                              method: 'POST',
+                              body: JSON.stringify({ teamId: team.id }),
+                            });
+                            const data: any = await res.json().catch(() => ({}));
+                            if (res.status === 409 && data?.error === 'team_has_data') {
+                              const parts: string[] = [];
+                              if (data.hasPlayers) parts.push('players');
+                              if (data.hasEvents) parts.push('events');
+                              if (data.hasStats) parts.push('stats');
+                              alert(`"${team.name}" has attached ${parts.join(', ')}. You can't delete it without losing that data — archive it instead.`);
+                              return;
+                            }
+                            if (!res.ok || !data?.ok) throw new Error(data?.error || `delete-${res.status}`);
+                            await refreshTeams();
+                          } catch (err) {
+                            console.error('Delete team failed:', err);
+                            alert('Could not delete the team. Please try again.');
+                          }
+                        }}
+                        className="flex-1 bg-rose-500/15 hover:bg-rose-500/20 text-rose-300 px-3 py-2 rounded-lg text-sm font-medium transition-colors"
+                        title="Delete permanently. Only allowed when there is no roster, events, or stats attached."
+                      >
+                        Delete
+                      </button>
+                    </>
                   )}
                   {(team as any).isActive === false && (
                     <button
@@ -935,6 +978,81 @@ const TeamManagement: React.FC = () => {
             );
           })}
         </div>
+
+        {/* Archived teams drawer — appears for coaches who still own
+            archived teams, so Restore / Delete stay reachable without
+            needing club-admin access. Collapsed by default. */}
+        {archivedTeams.length > 0 && (
+          <div className="mb-8 rounded-xl bg-surface-elevated/60 ring-1 ring-line-default/10 overflow-hidden">
+            <div className="px-5 py-3 text-[11px] font-extrabold tracking-widest uppercase text-ink-primary/55">
+              {archivedTeams.length === 1 ? '1 archived team' : `${archivedTeams.length} archived teams`}
+              <span className="text-ink-primary/40 normal-case font-medium tracking-normal"> — stats preserved on each player</span>
+            </div>
+            <ul className="divide-y divide-line-default/5">
+              {archivedTeams.map((team) => (
+                <li key={team.id} className="flex items-center gap-3 px-5 py-3">
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[14px] font-bold text-ink-primary/85 truncate">{team.name}</div>
+                    <div className="text-[11px] text-ink-primary/45 truncate">
+                      {team.ageGroup || '—'}{team.season ? ` · ${team.season}` : ''}
+                    </div>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      if (!window.confirm(`Restore "${team.name}" to the active team list?`)) return;
+                      try {
+                        const { workerFetch } = await import('../utils/workerFetch');
+                        const res = await workerFetch('/teams/restore', {
+                          method: 'POST',
+                          body: JSON.stringify({ teamId: team.id }),
+                        });
+                        const data: any = await res.json().catch(() => ({}));
+                        if (!res.ok || !data?.ok) throw new Error(data?.error || `restore-${res.status}`);
+                        await refreshTeams();
+                      } catch (err) {
+                        console.error('Restore team failed:', err);
+                        alert('Could not restore the team. Please try again.');
+                      }
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/20 text-emerald-300 text-[11px] font-bold uppercase tracking-wider transition-colors"
+                  >
+                    Restore
+                  </button>
+                  <button
+                    onClick={async () => {
+                      if (!window.confirm(`Delete "${team.name}" permanently?\n\nThis cannot be undone. If the team has any players, events, or stats you'll be offered Archive instead.`)) return;
+                      try {
+                        const { workerFetch } = await import('../utils/workerFetch');
+                        const res = await workerFetch('/teams/delete', {
+                          method: 'POST',
+                          body: JSON.stringify({ teamId: team.id }),
+                        });
+                        const data: any = await res.json().catch(() => ({}));
+                        if (res.status === 409 && data?.error === 'team_has_data') {
+                          const parts: string[] = [];
+                          if (data.hasPlayers) parts.push('players');
+                          if (data.hasEvents) parts.push('events');
+                          if (data.hasStats) parts.push('stats');
+                          alert(`"${team.name}" has attached ${parts.join(', ')}. You can't delete it without losing that data.`);
+                          return;
+                        }
+                        if (!res.ok || !data?.ok) throw new Error(data?.error || `delete-${res.status}`);
+                        await refreshTeams();
+                      } catch (err) {
+                        console.error('Delete team failed:', err);
+                        alert('Could not delete the team. Please try again.');
+                      }
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/20 text-rose-300 text-[11px] font-bold uppercase tracking-wider transition-colors"
+                    title="Delete permanently. Refused if any roster, events, or stats still reference the team."
+                  >
+                    Delete
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         {/* Current Team Players */}
         <div className="bg-surface-elevated rounded-xl shadow-sm border border-line-default/10 p-6 mb-8">

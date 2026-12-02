@@ -34,7 +34,7 @@ import AppIcon from './AppIcon';
 
 const Navigation: React.FC = () => {
   const { userData, logout, deleteAccount } = useAuth();
-  const { teams, selectedTeamId, selectedTeam, setSelectedTeamId } = useTeam();
+  const { teams, archivedTeams, selectedTeamId, selectedTeam, setSelectedTeamId } = useTeam();
   const { hasStore } = useClubStore((selectedTeam as any)?.clubId || null);
   // Youth-only nav entries drop out for adult teams. Development
   // Pathway is the current offender; more may join as the adult
@@ -436,14 +436,16 @@ const Navigation: React.FC = () => {
           </button>
         </div>
 
-        {/* Team Selector — same active/archived split as mobile */}
+        {/* Team Selector — same active/archived split as mobile.
+            `teams` is already active-only (TeamContext filter); the
+            archived list is only populated for club admins, and even
+            then is hidden behind the "Show archived" toggle. Parents
+            and players never see archived entries here. */}
         {!sidebarCollapsed && (() => {
-          const activeTeams = teams.filter(t => (t as any).isActive !== false);
-          const archivedTeams = teams.filter(t => (t as any).isActive === false);
-          const currentIsArchived = teams.find(t => t.id === selectedTeamId && (t as any).isActive === false);
+          const currentIsArchived = archivedTeams.some(t => t.id === selectedTeamId);
           const visibleTeams = (archivedExpanded || currentIsArchived)
-            ? [...activeTeams, ...archivedTeams]
-            : activeTeams;
+            ? [...teams, ...archivedTeams]
+            : teams;
           if (visibleTeams.length <= 1 && archivedTeams.length === 0) {
             return selectedTeam ? (
               <div className="px-4 pb-4">
@@ -712,9 +714,8 @@ const Navigation: React.FC = () => {
               </button>
             </div>
             {(() => {
-              const activeTeams = teams.filter(t => (t as any).isActive !== false);
-              const archivedTeams = teams.filter(t => (t as any).isActive === false);
-              const currentIsArchived = teams.find(t => t.id === selectedTeamId && (t as any).isActive === false);
+              const activeTeams = teams;
+              const currentIsArchived = archivedTeams.some(t => t.id === selectedTeamId);
               const showArchived = archivedExpanded || !!currentIsArchived;
               const renderRow = (t: typeof teams[number], archived: boolean) => {
                 const isCurrent = t.id === selectedTeamId;
@@ -905,12 +906,10 @@ const Navigation: React.FC = () => {
                 taps the archived footer to unhide them. Keeps daily
                 switching uncluttered while still reachable. */}
             {(() => {
-              const activeTeams = teams.filter(t => (t as any).isActive !== false);
-              const archivedTeams = teams.filter(t => (t as any).isActive === false);
-              const currentIsArchived = teams.find(t => t.id === selectedTeamId && (t as any).isActive === false);
+              const currentIsArchived = archivedTeams.some(t => t.id === selectedTeamId);
               const visibleTeams = (archivedExpanded || currentIsArchived)
-                ? [...activeTeams, ...archivedTeams]
-                : activeTeams;
+                ? [...teams, ...archivedTeams]
+                : teams;
               if (visibleTeams.length <= 1 && archivedTeams.length === 0) return null;
               return (
                 <div className="px-6 pb-3 space-y-1">

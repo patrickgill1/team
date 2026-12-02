@@ -146,6 +146,21 @@ export async function patchMapEntry(
   if (!r.ok) throw new Error(`firestore patchMapEntry ${path} ${dotted} ${r.status}: ${(await r.text()).slice(0, 200)}`);
 }
 
+// Hard-delete a single document. Caller MUST verify there is no
+// user-facing data attached before calling this — our pattern is
+// soft-delete (isActive:false) on anything that could leave dangling
+// refs. See writeGuards.ts /teams/delete for the attached-data
+// pre-flight it expects before allowing a hard delete.
+export async function deleteDocument(projectId: string, path: string, sa: ServiceAccount): Promise<void> {
+  const token = await getAccessToken(sa, FIRESTORE_SCOPE);
+  const url = `${baseUrl(projectId)}/${path}`;
+  const r = await fetch(url, {
+    method: 'DELETE',
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!r.ok && r.status !== 404) throw new Error(`firestore delete ${path} ${r.status}: ${(await r.text()).slice(0, 200)}`);
+}
+
 export async function patchDocument(projectId: string, path: string, fields: Record<string, any>, sa: ServiceAccount): Promise<void> {
   const token = await getAccessToken(sa, FIRESTORE_SCOPE);
   const keys = Object.keys(fields);

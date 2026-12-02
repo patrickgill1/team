@@ -38,6 +38,11 @@ const STAGE_ORDER: TeamFunnelStageKey[] = [
 const AdminTeams: React.FC = () => {
   const { userData } = useAuth();
   const [teams, setTeams] = useState<Team[]>([]);
+  // Archived teams live in their own list, surfaced in a collapsed
+  // drawer at the bottom of this page. Club admins are the only
+  // audience here; parents/players never reach this surface.
+  const [archivedTeams, setArchivedTeams] = useState<Team[]>([]);
+  const [archivedExpanded, setArchivedExpanded] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [showProgress, setShowProgress] = useState(false);
   const [expandedTeamId, setExpandedTeamId] = useState<string | null>(null);
@@ -45,6 +50,9 @@ const AdminTeams: React.FC = () => {
   // or undoes a stage. Keeps the activation chips in sync without a
   // full page refresh.
   const [reloadKey, setReloadKey] = useState(0);
+  // Per-team action lock — disables Archive/Delete buttons while a
+  // worker call is in flight so double-taps don't fire twice.
+  const [busyTeamId, setBusyTeamId] = useState<string | null>(null);
 
   useEffect(() => {
     if (loaded) { setShowProgress(false); return; }
@@ -71,6 +79,12 @@ const AdminTeams: React.FC = () => {
     let cancelled = false;
     (async () => {
       try {
+        // Load ALL teams in the admin's scope regardless of isActive.
+        // The archive filter happens in-component below so we can
+        // render both active and archived lists from one load, and
+        // archived restores show up immediately after a /teams/restore
+        // without needing a second query that might miss by consistency
+        // lag.
         const seen = new Map<string, Team>();
 
         // (a) By clubId. Chunked to Firestore's 30-id in-cap.
@@ -81,7 +95,6 @@ const AdminTeams: React.FC = () => {
           }
           const snaps = await Promise.all(chunks.map((chunk) => getDocs(query(
             collection(db, 'teams'),
-            where('isActive', '==', true),
             where('clubId', 'in', chunk),
           ))));
           snaps.forEach((snap) => snap.forEach((d) => {
@@ -103,22 +116,30 @@ const AdminTeams: React.FC = () => {
           ))));
           snaps.forEach((snap) => snap.forEach((d) => {
             if (seen.has(d.id)) return;
-            const data = d.data() as any;
-            if (data.isActive === false) return;
-            seen.set(d.id, { id: d.id, ...data } as Team);
+            seen.set(d.id, { id: d.id, ...(d.data() as any) } as Team);
           }));
         }
 
         if (cancelled) return;
-        const list: Team[] = Array.from(seen.values());
-        // Sort: un-activated first (most actionable), then by name.
-        list.sort((a, b) => {
+        const all: Team[] = Array.from(seen.values());
+        const active = all.filter((t) => (t as any).isActive !== false);
+        const archived = all.filter((t) => (t as any).isActive === false);
+        // Active sort: un-activated first (most actionable), then by name.
+        active.sort((a, b) => {
           const aDone = !!(a as any).funnelProgress?.activated?.completedAt;
           const bDone = !!(b as any).funnelProgress?.activated?.completedAt;
           if (aDone !== bDone) return aDone ? 1 : -1;
           return (a.name || '').localeCompare(b.name || '');
         });
-        setTeams(list);
+        // Archived sort: most-recently archived first, then by name.
+        archived.sort((a, b) => {
+          const aT = (a as any).archivedAt?.toDate?.()?.getTime?.() || 0;
+          const bT = (b as any).archivedAt?.toDate?.()?.getTime?.() || 0;
+          if (aT !== bT) return bT - aT;
+          return (a.name || '').localeCompare(b.name || '');
+        });
+        setTeams(active);
+        setArchivedTeams(archived);
       } catch (err) {
         console.warn('[admin-teams] load failed', err);
       } finally {
@@ -127,6 +148,91 @@ const AdminTeams: React.FC = () => {
     })();
     return () => { cancelled = true; };
   }, [availableClubIds.join('|'), directTeamIds.join('|'), reloadKey]);
+
+  const refreshList = () => setReloadKey((k) => k + 1);
+
+  // Archive: soft-delete via worker /teams/archive. Hides the team
+  // from parents, players, and the default club admin list — admins
+  // can still restore it from the archived drawer. Confirms before
+  // firing so a stray tap doesn't blow away a working team.
+  const archiveTeam = async (team: Team) => {
+    const msg = `Archive "${team.name}"?\n\nIt will be hidden from parents, players, coaches, and dashboards. Stats are preserved — you can still reach them from the archived drawer on this page, or restore the team later.`;
+    if (!window.confirm(msg)) return;
+    setBusyTeamId(team.id);
+    try {
+      const { workerFetch } = await import('../utils/workerFetch');
+      const res = await workerFetch('/teams/archive', {
+        method: 'POST',
+        body: JSON.stringify({ teamId: team.id }),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `archive-${res.status}`);
+      refreshList();
+    } catch (err) {
+      console.error('[admin-teams] archive failed', err);
+      alert('Could not archive the team. Try again.');
+    } finally {
+      setBusyTeamId(null);
+    }
+  };
+
+  // Restore: flip isActive back on so the team returns to every
+  // active list. No confirm — restore is a safe, reversible operation.
+  const restoreTeam = async (team: Team) => {
+    setBusyTeamId(team.id);
+    try {
+      const { workerFetch } = await import('../utils/workerFetch');
+      const res = await workerFetch('/teams/restore', {
+        method: 'POST',
+        body: JSON.stringify({ teamId: team.id }),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `restore-${res.status}`);
+      refreshList();
+    } catch (err) {
+      console.error('[admin-teams] restore failed', err);
+      alert('Could not restore the team. Try again.');
+    } finally {
+      setBusyTeamId(null);
+    }
+  };
+
+  // Delete: HARD delete. The worker refuses when players, events, or
+  // stats reference the team — in that case we steer the admin to
+  // Archive instead. For the typo / unused-team case there's nothing
+  // to lose, so we just confirm and fire.
+  const deleteTeam = async (team: Team) => {
+    setBusyTeamId(team.id);
+    try {
+      const { workerFetch } = await import('../utils/workerFetch');
+      const res = await workerFetch('/teams/delete', {
+        method: 'POST',
+        body: JSON.stringify({ teamId: team.id }),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (res.status === 409 && data?.error === 'team_has_data') {
+        const parts: string[] = [];
+        if (data.hasPlayers) parts.push('players');
+        if (data.hasEvents) parts.push('events');
+        if (data.hasStats) parts.push('stats');
+        alert(`"${team.name}" has attached ${parts.join(', ')}. You can't delete it without losing that data — archive it instead.`);
+        return;
+      }
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `delete-${res.status}`);
+      refreshList();
+    } catch (err) {
+      console.error('[admin-teams] delete failed', err);
+      alert('Could not delete the team. Try again.');
+    } finally {
+      setBusyTeamId(null);
+    }
+  };
+
+  const confirmAndDelete = async (team: Team) => {
+    const msg = `Delete "${team.name}" permanently?\n\nThis cannot be undone. If the team has any players, events, or stats you'll be offered Archive instead.`;
+    if (!window.confirm(msg)) return;
+    await deleteTeam(team);
+  };
 
   // Use the helper (not the raw flag). See SeasonWizard for the full
   // reason — tl;dr: the flag is reserved for platform owners, so a
@@ -284,12 +390,100 @@ const AdminTeams: React.FC = () => {
                         canEdit
                         actorUid={(userData as any)?.uid}
                       />
+
+                      {/* Archive / Delete row — Patrick 2026-12-02:
+                          'i want an option to delete and an option to
+                          archive.' Archive hides the team for everyone
+                          but admins; Delete is for the typo / unused
+                          case (worker refuses if there's data). */}
+                      <div className="flex items-center gap-2 pt-2 border-t border-line-default/5">
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); archiveTeam(team); }}
+                          disabled={busyTeamId === team.id}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/30 text-xs font-bold uppercase tracking-wider transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                          title="Hide from parents, players, and dashboards. Stats are preserved."
+                        >
+                          Archive
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); confirmAndDelete(team); }}
+                          disabled={busyTeamId === team.id}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/30 text-xs font-bold uppercase tracking-wider transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                          title="Delete permanently. Only allowed when there is no roster, events, or stats attached."
+                        >
+                          Delete
+                        </button>
+                      </div>
                     </div>
                   )}
                 </li>
               );
             })}
           </ul>
+        )}
+
+        {/* Archived teams drawer — admin-only reach into retired teams
+            for stats or restore. Collapsed by default so the active
+            list stays clean. Patrick 2026-12-02: 'maybe a club admin
+            should be able to go back into an archived team for data
+            purposes.' */}
+        {archivedTeams.length > 0 && (
+          <div className="mt-8 rounded-2xl bg-surface-elevated/60 ring-1 ring-line-default/10 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setArchivedExpanded((v) => !v)}
+              className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-line-default/[0.03] transition-colors"
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-extrabold tracking-widest uppercase text-ink-primary/55">
+                  {archivedTeams.length === 1 ? '1 archived team' : `${archivedTeams.length} archived teams`}
+                </span>
+                <span className="text-[11px] text-ink-primary/40">kept for stats and restores</span>
+              </div>
+              <svg className={`w-4 h-4 text-ink-primary/40 shrink-0 transition-transform ${archivedExpanded ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </button>
+            {archivedExpanded && (
+              <ul className="divide-y divide-line-default/5">
+                {archivedTeams.map((team) => {
+                  const archivedAt = (team as any).archivedAt?.toDate?.();
+                  const dateStr = archivedAt
+                    ? archivedAt.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+                    : null;
+                  return (
+                    <li key={team.id} className="flex items-center gap-3 px-4 py-3">
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[14px] font-bold text-ink-primary/85 truncate">{team.name}</div>
+                        <div className="text-[11px] text-ink-primary/45 truncate">
+                          {team.ageGroup || '—'}{team.season ? ` · ${team.season}` : ''}{dateStr ? ` · archived ${dateStr}` : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => restoreTeam(team)}
+                        disabled={busyTeamId === team.id}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/30 text-[11px] font-bold uppercase tracking-wider transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        Restore
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => confirmAndDelete(team)}
+                        disabled={busyTeamId === team.id}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/30 text-[11px] font-bold uppercase tracking-wider transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                        title="Delete permanently (refused if players, events, or stats still reference it)"
+                      >
+                        Delete
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
         )}
       </div>
     </div>

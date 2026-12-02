@@ -10,7 +10,7 @@ Not a changelog — that's `git log`. This is "what's queued, what's in motion, 
 
 Work in progress or next-up this week.
 
-- **Worker deploy pending (Patrick)**: `cd worker && npm run deploy` for the `/teams/delete` + `/teams/count-attached` endpoints shipped in 4.0.46. Archive/restore already deployed.
+- *(none right now — ask if you want me to start on anything in Up next)*
 
 ## Up next (ranked)
 
@@ -46,7 +46,6 @@ Not forgotten — paused with a reason.
 - **Self-serve post-join wizard** (`self_serve_onboarding`) — 3-step mini-wizard for `team_self_serve_adult` joiners (photo, jersey, tour). Fresh empty profile currently reads as broken.
 - **Sideline Shouts phase 2+** (`sideline_shouts` + `stats_audit_pending`) — Ship 3 after Sideline Shouts: coach report that batch stat entry only grants XP/badges to one player + backfill "catch up" stats trigger live-moment hat-trick celebrations. Audit `badgeGrants.ts` call sites + add backfill mode.
 - **Youth self-manage account** (`youth_self_manage_account`) — U13+ kids want their own accounts (RSVPs, chat) with parent oversight. 360Player has this. Pairs with adult-player schema work.
-- **Capgo CLI version bump** — `@capgo/cli@8.45.1` will stop working in 2027. Non-urgent but should bump before then.
 - **Legacy `/join?player=&code=` redirect** — 30-day server-side redirect to the new `/join/:inviteId` flow. Low urgency, old links still work via parallel route.
 - **Admin portal split** (`reference_admin_portal`) — separate Next.js project at `~/dev/goalkickr-admin/` for support tooling, deploys to `admin.goalkickr.com`. Surface when support-tool scope grows past what main app can host cleanly.
 

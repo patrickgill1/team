@@ -10,7 +10,9 @@ Not a changelog — that's `git log`. This is "what's queued, what's in motion, 
 
 Work in progress or next-up this week.
 
-- *(none right now — ask if you want me to start on anything in Up next)*
+- **/club restructure Phase 1A shipped (4.0.49)** — six record-type tabs (Today / People / Teams / Registrations / Payments / Config) replace the old four-surface stack. Today = AdminCockpit + quick actions + teams snapshot. Config = grouped catalog index (Public-facing / Season setup / Admin tools). People / Teams / Registrations tabs still route to their standalone pages.
+- **Phase 1B queued**: real Needs-Attention feed (overdue tasks, stuck funnels, pending registrations, unpaid invoices) + Recent Activity timeline on Today tab.
+- **Phase 1C queued**: per-record detail views with activity history — wrap /people, /admin/teams, /club/registrations in the shared Club tab shell so switching feels like one surface.
 
 ## Up next (ranked)
 
@@ -25,9 +27,8 @@ In order of highest-leverage next step. Each is sized "~1 ship" (a single commit
 
 Known-shaped but not yet scoped. Each needs a wireframe pass with Patrick before any file gets touched.
 
-- **/club two-tab restructure** — collapse the current four stacked CRM-shaped surfaces (cockpit chips + two 3-tile grids + horizontal chip strip + tabs) into "Today" (cockpit + urgent-action rows) and "Manage" (everything else, left rail). Biggest single CRM-feel lift. (`src/pages/ClubOverview.tsx`)
-- **Club-wide search** — `search` state already lives in `ClubOverview.tsx:62` but only wires to OverviewTab. Lift to a global bar filtering teams + people + registrations.
-- **"New team" entry points** — /club and /admin/teams both link to `/teams` (coach-facing TeamManagement with Edit/Transfer per team). Should be an inline modal. Decide: do admins ever want the full per-team management, or should they stay on /admin/teams?
+- **Club-wide search** — `search` state already lives in `ClubOverview.tsx` but only wires to the Today tab's team snapshot. Lift to a global bar filtering teams + people + registrations across all tabs.
+- **"New team" entry points** — /club Today quick action and /admin/teams both link to `/teams` (coach-facing TeamManagement with Edit/Transfer per team). Should be an inline modal. Decide: do admins ever want the full per-team management, or should they stay on /admin/teams?
 - **Onboarding track selector** — step 1 branches "I'm a coach" vs "I'm starting a club with N teams" so admins aren't looping the 14-step wizard once per team. The wizard shape is validated (do NOT restructure it); the fix is a sibling fast-path, not a rewrite.
 - **Dual-cockpit for multi-role users** — Patrick (coach + club admin) sees both `/coach` and `/club` cockpits, same shape different scope. Collapse to one cockpit with a scope switcher at top.
 - **AdminTeams section split** — admin team list mixes "teams I coach" with "teams I admin for someone else." Section-header split would make role-mix explicit.

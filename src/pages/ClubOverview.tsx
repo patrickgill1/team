@@ -30,9 +30,24 @@ import AdminCockpit from '../components/admin/AdminCockpit';
  * Header has a "Broadcast" button that opens a modal to send a
  * cross-team announcement (email + optional push).
  */
-// 'players' + 'coaches' tab keys removed v3.2.63 — those tabs
-// were retired when /people became the unified directory.
-type TabKey = 'overview' | 'calendar' | 'stats' | 'payments';
+// Club record-type nav (Dec 2026 restructure per /club two-tab +
+// record-type CRM shape). Six top-level destinations, each a CRM
+// record type or workflow bucket:
+//   - today         what needs attention + quick actions
+//   - people        wraps /people directory
+//   - teams         wraps /admin/teams funnel
+//   - registrations wraps /club/registrations funnel
+//   - payments      inline PaymentsTab (owner/financials scope only)
+//   - config        catalog index: branding, forms, products, seasons, etc.
+// Legacy keys ('overview' / 'calendar' / 'stats') are still accepted
+// via ?tab= for a few releases to keep in-flight deep links working;
+// they coerce to 'today' on next render so the state stays clean.
+type TabKey = 'today' | 'people' | 'teams' | 'registrations' | 'payments' | 'config';
+const LEGACY_TAB_KEYS: Record<string, TabKey> = {
+  overview: 'today',
+  calendar: 'today',
+  stats: 'today',
+};
 
 const ClubOverview: React.FC = () => {
   const navigate = useNavigate();
@@ -58,7 +73,6 @@ const ClubOverview: React.FC = () => {
   // can compute progress without each item querying separately.
   const [clubDoc, setClubDoc] = useState<any | null>(null);
 
-  const [tab, setTab] = useState<TabKey>('overview');
   const [search, setSearch] = useState('');
   const [transferPlayer, setTransferPlayer] = useState<any | null>(null);
   const [broadcastOpen, setBroadcastOpen] = useState(false);
@@ -76,6 +90,27 @@ const ClubOverview: React.FC = () => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
+
+  // Tab persists in the URL (?tab=xxx) so refresh, back/forward, and
+  // deep-links all work. Legacy tab keys (overview/calendar/stats)
+  // coerce to 'today' — the old chip-strip surfaces moved into Config
+  // and the old tab content is folded into Today as a snapshot.
+  const rawTab = (searchParams.get('tab') || '').toLowerCase();
+  const tab: TabKey = (['today','people','teams','registrations','payments','config'] as TabKey[]).includes(rawTab as TabKey)
+    ? (rawTab as TabKey)
+    : (LEGACY_TAB_KEYS[rawTab] || 'today');
+  const setTab = (next: TabKey) => {
+    // External tabs (people / teams / registrations) route to the
+    // standalone page — those pages keep their current chrome in
+    // this ship. A follow-up phase can wrap them in the Club tab
+    // shell for a single-surface feel.
+    if (next === 'people')        { navigate('/people'); return; }
+    if (next === 'teams')         { navigate('/admin/teams'); return; }
+    if (next === 'registrations') { navigate('/club/registrations'); return; }
+    const sp = new URLSearchParams(searchParams);
+    if (next === 'today') sp.delete('tab'); else sp.set('tab', next);
+    setSearchParams(sp, { replace: true });
+  };
 
   // Stripe Connect OAuth return handler. Lifted OUT of PaymentsTab
   // (which only mounts when tab==='payments') so the exchange fires
@@ -554,112 +589,21 @@ const ClubOverview: React.FC = () => {
             once everything is checked. */}
         <ClubSetupChecklist club={clubDoc} teams={teams} users={users} navigate={navigate} />
 
-        {/* Admin cockpit — moved here from Dashboard 2026-06-21. Patrick:
-            'this option exists as part of the main dashboard, but only
-            happens once a year. it needs to be in the club section
-            only.' This is the canonical 'what needs attention today'
-            surface for admins; lives at the top of /club so anyone who
-            taps the Club tab in the bottom nav sees their pending work
-            first. */}
-        <AdminCockpit />
-
-        {/* Primary actions — three big tiles into the management surfaces */}
-        <div className="grid grid-cols-3 gap-2">
-          <button
-            onClick={() => navigate('/people')}
-            className="bg-surface-elevated border border-line-default/10 rounded-xl px-3 py-3 text-left hover:border-brand-primary-soft transition group"
-            title="Search every player, parent, and coach — tap a player to open their full admin profile"
-          >
-            <svg className="w-5 h-5 text-brand-primary mb-1" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-            <div className="text-[11px] font-extrabold tracking-widest uppercase text-ink-primary/85">People</div>
-            <div className="text-[10px] text-ink-primary/50 mt-0.5">Tap a player → full profile</div>
-          </button>
-          <button
-            onClick={() => navigate('/admin/teams')}
-            className="bg-surface-elevated border border-line-default/10 rounded-xl px-3 py-3 text-left hover:border-brand-primary-soft transition group"
-            title="Activation funnel per team — tryouts to active"
-          >
-            <svg className="w-5 h-5 text-brand-primary mb-1" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
-            <div className="text-[11px] font-extrabold tracking-widest uppercase text-ink-primary/85">Teams</div>
-            <div className="text-[10px] text-ink-primary/50 mt-0.5">Activation funnel</div>
-          </button>
-          <button
-            onClick={() => setBroadcastOpen(true)}
-            className="bg-gradient-to-br from-amber-500 to-amber-700 text-white border border-amber-700 rounded-xl px-3 py-3 text-left hover:from-amber-400 hover:to-amber-600 transition group"
-          >
-            <svg className="w-5 h-5 mb-1" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
-            <div className="text-[11px] font-extrabold tracking-widest uppercase">Broadcast</div>
-            <div className="text-[10px] opacity-90 mt-0.5">Club-wide message</div>
-          </button>
-        </div>
-
-        {/* Secondary actions — Registrations + future CRM surfaces */}
-        <div className="grid grid-cols-3 gap-2">
-          <button
-            onClick={() => navigate('/club/registrations')}
-            className="bg-surface-elevated border border-line-default/10 rounded-xl px-3 py-3 text-left hover:border-brand-primary-soft transition group"
-            title="Everyone who's registered for the season"
-          >
-            <svg className="w-5 h-5 text-brand-primary mb-1" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
-            <div className="text-[11px] font-extrabold tracking-widest uppercase text-ink-primary/85">Registrations</div>
-            <div className="text-[10px] text-ink-primary/50 mt-0.5">Funnel + status</div>
-          </button>
-          <button
-            onClick={() => navigate('/club/products')}
-            className="bg-surface-elevated border border-line-default/10 rounded-xl px-3 py-3 text-left hover:border-brand-primary-soft transition group"
-            title="Products + pricing tiers + coupon codes"
-          >
-            <svg className="w-5 h-5 text-violet-600 mb-1" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M20 7L12 3 4 7v10l8 4 8-4V7z"/><line x1="12" y1="3" x2="12" y2="21"/><line x1="4" y1="7" x2="20" y2="7"/></svg>
-            <div className="text-[11px] font-extrabold tracking-widest uppercase text-ink-primary/85">Products</div>
-            <div className="text-[10px] text-ink-primary/50 mt-0.5">Pricing + coupons</div>
-          </button>
-          <button
-            onClick={() => navigate('/club/registration-form')}
-            className="bg-surface-elevated border border-line-default/10 rounded-xl px-3 py-3 text-left hover:border-brand-primary-soft transition group"
-            title="Extra questions on the public registration form"
-          >
-            <svg className="w-5 h-5 text-amber-600 mb-1" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-            <div className="text-[11px] font-extrabold tracking-widest uppercase text-ink-primary/85">Registration form</div>
-            <div className="text-[10px] text-ink-primary/50 mt-0.5">Custom questions</div>
-          </button>
-        </div>
-
-        {/* Coach-admin tools — compressed from 6 full-width rows to a
-            single horizontal-scroll strip of small chips. v3.2.64
-            cleanup per Option 1: ClubOverview is an admin cockpit
-            (read-only summaries + broadcast + payments), not a
-            launcher menu. The 6 tools are still one tap away, just
-            no longer claiming ~250px of vertical real estate. */}
-        <div className="-mx-4 sm:-mx-6 px-4 sm:px-6 overflow-x-auto pb-1">
-          <div className="flex items-center gap-2 min-w-max">
-            {[
-              { to: '/club/branding',         label: 'Branding',          accent: 'hover:border-amber-400' },
-              { to: '/club/tryouts',          label: 'Tryouts',           accent: 'hover:border-rose-400' },
-              { to: '/club/seasons',          label: 'Seasons',           accent: 'hover:border-amber-400' },
-              { to: '/club/offer-templates',  label: 'Offer templates',   accent: 'hover:border-violet-400' },
-              { to: '/club/reports',          label: 'Reports',           accent: 'hover:border-emerald-400' },
-              { to: '/club/forms',            label: 'Family forms',      accent: 'hover:border-brand-primary-soft' },
-              { to: '/club/tasks',            label: 'Tasks',             accent: 'hover:border-rose-400' },
-            ].map(t => (
-              <button
-                key={t.to}
-                onClick={() => navigate(t.to)}
-                className={`shrink-0 inline-flex items-center px-3 py-1.5 rounded-full text-[11px] font-extrabold uppercase tracking-widest text-ink-primary/75 bg-surface-elevated border border-line-default/10 transition ${t.accent} hover:text-ink-primary`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Tabs — overview/calendar/stats. Players + Coaches tabs are
-            removed since the new /people directory does both better. */}
-        <div className="flex items-center gap-1 overflow-x-auto -mx-1 px-1">
+        {/* Record-type nav — Dec 2026 restructure. Replaces four
+            stacked surfaces (cockpit chips + two tile grids + chip
+            strip + content tabs) with ONE top nav. Each tab is a
+            record type or workflow bucket, matching the CRM pattern
+            the admin was reaching for. People / Teams / Registrations
+            route to their standalone pages in this phase; a later
+            phase can wrap them in a shared shell. */}
+        <div className="flex items-center gap-1 overflow-x-auto -mx-1 px-1 pt-1">
           {([
-            { k: 'overview' as TabKey, label: 'Overview' },
-            { k: 'calendar' as TabKey, label: 'Calendar' },
-            { k: 'stats' as TabKey,    label: 'Stats' },
+            { k: 'today' as TabKey,          label: 'Today' },
+            { k: 'people' as TabKey,         label: 'People' },
+            { k: 'teams' as TabKey,          label: 'Teams' },
+            { k: 'registrations' as TabKey,  label: 'Registrations' },
             ...(canSeeFinancials ? [{ k: 'payments' as TabKey, label: 'Payments' }] : []),
+            { k: 'config' as TabKey,         label: 'Config' },
           ]).map((t) => (
             <button
               key={t.k}
@@ -681,26 +625,18 @@ const ClubOverview: React.FC = () => {
           </div>
         ) : (
           <>
-            {tab === 'overview' && (
-              <OverviewTab
+            {tab === 'today' && (
+              <TodayTab
                 teams={teams}
                 teamStats={teamStats}
                 coachNameByUid={(uid: string) => userByUid.get(uid)?.name || ''}
                 search={search}
                 setSearch={setSearch}
                 onTeamClick={goToTeam}
+                onBroadcast={() => setBroadcastOpen(true)}
+                onNewTeam={() => navigate('/teams')}
+                onSendOffer={() => navigate('/club/offer-templates')}
               />
-            )}
-            {/* tab === 'players' + tab === 'coaches' branches
-                removed v3.2.63 — both tabs were intentionally
-                retired when /people became the unified directory,
-                but the conditional render + component impls were
-                left behind as unreachable dead code. */}
-            {tab === 'calendar' && (
-              <CalendarTab events={events} teamById={teamById} />
-            )}
-            {tab === 'stats' && (
-              <StatsTab players={players} teams={teams} teamStats={teamStats} />
             )}
             {tab === 'payments' && canSeeFinancials && (
               <PaymentsTab />
@@ -709,6 +645,9 @@ const ClubOverview: React.FC = () => {
               <div className="bg-surface-elevated rounded-2xl ring-1 ring-line-default/10 p-6 text-center text-sm text-ink-primary/60">
                 You don't have access to Payments. Ask the club owner for the 'financials' scope.
               </div>
+            )}
+            {tab === 'config' && (
+              <ConfigTab navigate={navigate} />
             )}
           </>
         )}
@@ -751,6 +690,130 @@ function ageBucket(raw: string | undefined): { key: string; label: string; sort:
   if (/adult/i.test(s)) return { key: 'adult', label: 'Adult', sort: 1000 };
   return { key: s.toLowerCase(), label: s, sort: 5000 };
 }
+
+// ============================================================
+// TodayTab — operational "what needs attention" surface. Keeps
+// AdminCockpit as the primary signal (teams-to-activate, incomplete
+// coach certs, inactive/missing data) with quick actions below.
+// A full "needs attention" feed + recent-activity timeline lands in
+// a follow-up phase; for now the existing OverviewTab snapshot
+// (teams-by-age-group) follows so admins can still eyeball the club
+// from one place.
+// ============================================================
+const TodayTab: React.FC<{
+  teams: any[];
+  teamStats: any;
+  coachNameByUid: (uid: string) => string;
+  search: string;
+  setSearch: (s: string) => void;
+  onTeamClick: (teamId: string) => void;
+  onBroadcast: () => void;
+  onNewTeam: () => void;
+  onSendOffer: () => void;
+}> = ({ teams, teamStats, coachNameByUid, search, setSearch, onTeamClick, onBroadcast, onNewTeam, onSendOffer }) => (
+  <div className="space-y-3">
+    {/* Needs-attention summary (existing cockpit — richer feed lands
+        in the next phase). AdminCockpit already pulls the real
+        counts for teams-to-activate, inactive teams, etc. */}
+    <AdminCockpit />
+
+    {/* Quick actions — three durable club-wide actions. Kept simple
+        because the new tab bar carries everything else; these are the
+        verbs an admin reaches for from the Today surface specifically. */}
+    <div className="grid grid-cols-3 gap-2">
+      <button
+        onClick={onNewTeam}
+        className="bg-surface-elevated border border-line-default/10 rounded-xl px-3 py-3 text-left hover:border-brand-primary-soft transition group"
+        title="Create a new team"
+      >
+        <svg className="w-5 h-5 text-brand-primary mb-1" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <div className="text-[11px] font-extrabold tracking-widest uppercase text-ink-primary/85">New team</div>
+        <div className="text-[10px] text-ink-primary/50 mt-0.5">Create + invite coach</div>
+      </button>
+      <button
+        onClick={onBroadcast}
+        className="bg-gradient-to-br from-amber-500 to-amber-700 text-white border border-amber-700 rounded-xl px-3 py-3 text-left hover:from-amber-400 hover:to-amber-600 transition group"
+        title="Email + push to every family in the club"
+      >
+        <svg className="w-5 h-5 mb-1" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+        <div className="text-[11px] font-extrabold tracking-widest uppercase">Broadcast</div>
+        <div className="text-[10px] opacity-90 mt-0.5">Club-wide message</div>
+      </button>
+      <button
+        onClick={onSendOffer}
+        className="bg-surface-elevated border border-line-default/10 rounded-xl px-3 py-3 text-left hover:border-brand-primary-soft transition group"
+        title="Send a roster offer to a registered family"
+      >
+        <svg className="w-5 h-5 text-violet-600 mb-1" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <div className="text-[11px] font-extrabold tracking-widest uppercase text-ink-primary/85">Send offer</div>
+        <div className="text-[10px] text-ink-primary/50 mt-0.5">Roster + pricing</div>
+      </button>
+    </div>
+
+    {/* Teams snapshot — folded in from the retired Overview tab so
+        the age-group summary stays reachable from the Today surface.
+        Deeper per-team work lives on the Teams tab (/admin/teams). */}
+    <OverviewTab
+      teams={teams}
+      teamStats={teamStats}
+      coachNameByUid={coachNameByUid}
+      search={search}
+      setSearch={setSearch}
+      onTeamClick={onTeamClick}
+    />
+  </div>
+);
+
+// ============================================================
+// ConfigTab — index of every /club/* catalog page. Groups the old
+// chip strip + tile grid items into three semantic buckets:
+//   - Public-facing: what parents/players see
+//   - Season setup: what runs the roster cycle
+//   - Admin tools: what the admin needs internally
+// Each row is a labeled card linking to its standalone page.
+// ============================================================
+const ConfigTab: React.FC<{ navigate: (to: string) => void }> = ({ navigate }) => {
+  const Row: React.FC<{ to: string; label: string; desc: string }> = ({ to, label, desc }) => (
+    <button
+      onClick={() => navigate(to)}
+      className="w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-line-default/[0.03] transition-colors"
+    >
+      <div className="flex-1 min-w-0">
+        <div className="text-[14px] font-bold text-ink-primary truncate">{label}</div>
+        <div className="text-[11px] text-ink-primary/50 truncate">{desc}</div>
+      </div>
+      <svg className="w-4 h-4 text-ink-primary/35 shrink-0" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
+        <polyline points="9 6 15 12 9 18" />
+      </svg>
+    </button>
+  );
+  const Section: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
+    <div className="rounded-2xl bg-surface-elevated ring-1 ring-line-default/10 overflow-hidden">
+      <div className="px-4 pt-3 pb-1 text-[10px] font-extrabold tracking-widest uppercase text-ink-primary/50">{title}</div>
+      <div className="divide-y divide-line-default/5">{children}</div>
+    </div>
+  );
+  return (
+    <div className="space-y-3">
+      <Section title="Public-facing">
+        <Row to="/club/branding"          label="Branding"           desc="Logo, colors, and how invites look to parents" />
+        <Row to="/club/registration-form" label="Registration form"  desc="Custom questions on the public sign-up form" />
+        <Row to="/club/products"          label="Products & pricing" desc="Tiers, coupons, and what families pay" />
+      </Section>
+      <Section title="Season setup">
+        <Row to="/club/seasons"           label="Seasons"            desc="Open, close, and switch active seasons" />
+        <Row to="/club/tryouts"           label="Tryouts"            desc="Age groups, dates, and tryout rosters" />
+        <Row to="/club/offer-templates"   label="Offer templates"    desc="Pre-written roster offers ready to send" />
+      </Section>
+      <Section title="Admin tools">
+        <Row to="/club/forms"             label="Family forms"       desc="Waivers and surveys sent to every family" />
+        <Row to="/club/tasks"             label="Tasks"              desc="Checklist of club work to track to done" />
+        <Row to="/club/reports"           label="Reports"            desc="Export rosters, payments, and attendance" />
+        <Row to="/club/admins"            label="Admins"             desc="Who else can run this club" />
+      </Section>
+    </div>
+  );
+};
 
 const OverviewTab: React.FC<{
   teams: any[];

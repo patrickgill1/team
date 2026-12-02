@@ -439,6 +439,31 @@ const Stats: React.FC = () => {
                 if (!isShared && !adjustTripId) {
                   await updatePlayerStats(player.id, next as any);
                 }
+                // Manual correction can be the 0→1 crossing for a stat
+                // (e.g. a coach backfills a kid's first season goal
+                // weeks after it happened). Previously this path
+                // silently burned the first_goal / first_assist /
+                // first_save / first_clean_sheet moment — Dec 2026 XP
+                // audit flagged it as the most likely source of Ava's
+                // missing early grants. Fire the first-stat badge
+                // check off the pre/post totals; hat_trick stays
+                // skipped by design (the adjust_ prefix doesn't bind
+                // to a real gameId, so there's no game to attribute).
+                try {
+                  const { maybeGrantFirstStatBadges } = await import('../utils/badgeGrants');
+                  await maybeGrantFirstStatBadges(
+                    player.id,
+                    cur as any,
+                    next as any,
+                    {
+                      team: selectedTeam,
+                      existingBadges: (player as any).badges || {},
+                      context: 'Manual correction',
+                    },
+                  );
+                } catch (err) {
+                  console.warn('[stats-adjust] first-stat grant failed (non-fatal)', err);
+                }
               } catch (err) {
                 console.error('Failed to save stat correction:', err);
                 alert('Failed to save correction. Check console.');

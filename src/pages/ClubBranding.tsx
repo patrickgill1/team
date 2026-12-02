@@ -79,7 +79,7 @@ const ClubBranding: React.FC = () => {
               <div className="p-5">
                 <div
                   className="rounded-xl ring-1 ring-line-default/10 bg-surface-base p-5 flex items-center gap-4"
-                  style={{ boxShadow: `inset 0 2px 0 ${club.brandColor || '#DC2626'}` }}
+                  style={{ boxShadow: `inset 0 2px 0 ${club.brandColor || 'rgb(var(--brand-primary))'}` }}
                 >
                   {club.logoUrl ? (
                     <img loading="lazy" decoding="async"
@@ -90,7 +90,7 @@ const ClubBranding: React.FC = () => {
                   ) : (
                     <div
                       className="w-14 h-14 rounded-lg flex items-center justify-center text-white font-black text-lg"
-                      style={{ backgroundColor: club.brandColor || '#DC2626' }}
+                      style={{ backgroundColor: club.brandColor || 'rgb(var(--brand-primary))' }}
                     >
                       {(club.name || 'C').slice(0, 1).toUpperCase()}
                     </div>
@@ -101,7 +101,7 @@ const ClubBranding: React.FC = () => {
                     <button
                       type="button"
                       className="mt-3 inline-flex items-center px-3 py-1.5 rounded-md text-white font-bold text-xs"
-                      style={{ backgroundColor: club.brandColor || '#DC2626' }}
+                      style={{ backgroundColor: club.brandColor || 'rgb(var(--brand-primary))' }}
                     >
                       Accept invite
                     </button>

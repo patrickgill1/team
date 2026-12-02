@@ -619,7 +619,7 @@ const ClubOverview: React.FC = () => {
             title="Extra questions on the public registration form"
           >
             <svg className="w-5 h-5 text-amber-600 mb-1" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-            <div className="text-[11px] font-extrabold tracking-widest uppercase text-ink-primary/85">Form</div>
+            <div className="text-[11px] font-extrabold tracking-widest uppercase text-ink-primary/85">Registration form</div>
             <div className="text-[10px] text-ink-primary/50 mt-0.5">Custom questions</div>
           </button>
         </div>
@@ -638,7 +638,7 @@ const ClubOverview: React.FC = () => {
               { to: '/club/seasons',          label: 'Seasons',           accent: 'hover:border-amber-400' },
               { to: '/club/offer-templates',  label: 'Offer templates',   accent: 'hover:border-violet-400' },
               { to: '/club/reports',          label: 'Reports',           accent: 'hover:border-emerald-400' },
-              { to: '/club/forms',            label: 'Forms',             accent: 'hover:border-brand-primary-soft' },
+              { to: '/club/forms',            label: 'Family forms',      accent: 'hover:border-brand-primary-soft' },
               { to: '/club/tasks',            label: 'Tasks',             accent: 'hover:border-rose-400' },
             ].map(t => (
               <button

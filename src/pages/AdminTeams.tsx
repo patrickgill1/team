@@ -256,9 +256,9 @@ const AdminTeams: React.FC = () => {
       <div className="mb-5 sm:mb-7 flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-[11px] font-extrabold tracking-widest uppercase text-brand-primary-soft">Club admin</p>
-          <h1 className="font-display text-2xl sm:text-3xl font-black text-ink-primary mt-1">Team activation</h1>
+          <h1 className="font-display text-2xl sm:text-3xl font-black text-ink-primary mt-1">Teams</h1>
           <p className="text-sm text-ink-primary/65 mt-1.5">
-            Drive every team through the five activation stages. Stages auto-fill when data exists in the app; stamp the rest manually.
+            Every team in the club. Expand a row to drive its activation funnel, archive it, or delete it. Archived teams stay reachable from the drawer at the bottom for stats and restores.
           </p>
         </div>
         <Link

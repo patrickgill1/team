@@ -79,6 +79,11 @@ scripts/firebase-service-account.json
 # Local migration scratch
 scripts/.local/
 
+# One-off diagnostic + user-specific repair scripts (contain hardcoded
+# uids / emails). Precedent: scripts/.local/ above.
+scripts/check-*.ts
+scripts/repair-patrick-*.ts
+
 # dataconnect generated files
 .dataconnect
 .vercel

@@ -319,7 +319,16 @@ const EventDetail: React.FC = () => {
         const list = snap.docs
           .map(d => ({ id: d.id, ...(d.data() as any) }))
           .filter((p: any) => p.isActive !== false)
-          .filter((p: any) => Array.isArray(p.teamIds) ? p.teamIds.includes(event.teamId) : true)
+          .filter((p: any) => {
+            // Strict team match. Historical fallback was `: true`
+            // which leaked adult-self player docs (teamId singular, no
+            // teamIds array) onto every team's events — e.g. a coach
+            // with a self-player on an adult team saw "themselves" in
+            // the RSVP list for their kid's youth team practice.
+            if (Array.isArray(p.teamIds) && p.teamIds.length > 0) return p.teamIds.includes(event.teamId);
+            if (typeof p.teamId === 'string' && p.teamId) return p.teamId === event.teamId;
+            return false;
+          })
           .map((p: any) => ({ id: p.id, name: p.name, photoURL: p.profilePhotoUrl || undefined }))
           .sort((a, b) => a.name.localeCompare(b.name));
         setMyLinkedPlayers(list);

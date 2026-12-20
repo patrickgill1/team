@@ -8,6 +8,8 @@ import { useClubId as useClubIdHook } from '../hooks/useClubId';
 import { isClubAdmin as checkIsClubAdmin } from '../utils/helpers';
 import TeamFunnelStepper from '../components/team/TeamFunnelStepper';
 import AddPlayerModal from '../components/people/AddPlayerModal';
+import Sheet from '../components/ui/Sheet';
+import Button from '../components/ui/Button';
 import type { Team, TeamFunnelStageKey } from '../types';
 
 const FORMAT_OPTIONS = ['4v4', '7v7', '9v9', '11v11'] as const;
@@ -101,6 +103,15 @@ const AdminTeams: React.FC = () => {
   const [quickScheduleTeamId, setQuickScheduleTeamId] = useState<string | null>(null);
   const [quickDraft, setQuickDraft] = useState<{ title: string; type: string; date: string; time: string }>({ title: '', type: 'practice', date: '', time: '' });
   const [savingQuickEvent, setSavingQuickEvent] = useState(false);
+  // "New team" quick create. Patrick 2026-12-20: Full 5-step wizard
+  // would be scaffolding on scaffolding — the cockpit itself prompts
+  // the admin to fill in staff / roster / next event via its empty
+  // sections. The Create modal just needs name + the core shape; on
+  // success we auto-expand the new team's card so the admin sees the
+  // cockpit ready to fill.
+  const [showCreateTeam, setShowCreateTeam] = useState(false);
+  const [createDraft, setCreateDraft] = useState<{ name: string; ageGroup: string; format: string; season: string; audienceType: 'youth' | 'adult' }>({ name: '', ageGroup: '', format: '7v7', season: '', audienceType: 'youth' });
+  const [creatingTeam, setCreatingTeam] = useState(false);
 
   useEffect(() => {
     if (loaded) { setShowProgress(false); return; }
@@ -323,6 +334,46 @@ const AdminTeams: React.FC = () => {
     setQuickScheduleTeamId(teamId);
   };
 
+  const openCreateTeam = () => {
+    setCreateDraft({ name: '', ageGroup: '', format: '7v7', season: '', audienceType: 'youth' });
+    setShowCreateTeam(true);
+  };
+  const submitCreateTeam = async () => {
+    const name = createDraft.name.trim();
+    if (!name) { alert('Team name is required.'); return; }
+    setCreatingTeam(true);
+    try {
+      const { workerFetch } = await import('../utils/workerFetch');
+      const body: Record<string, any> = {
+        name,
+        ageGroup: createDraft.ageGroup.trim(),
+        season: createDraft.season.trim(),
+        format: createDraft.format,
+      };
+      if (createDraft.audienceType === 'adult') body.audienceType = 'adult';
+      // Prefer the first available club so the new team joins the
+      // admin's club immediately. If none (edge case), fall through to
+      // the worker's clubless create — admin can still manage the team
+      // and the healing passes pick up club assignment later.
+      if (availableClubIds[0]) body.clubId = availableClubIds[0];
+      const res = await workerFetch('/teams/create', { method: 'POST', body: JSON.stringify(body) });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `create-${res.status}`);
+      const newTeamId = data.teamId;
+      setShowCreateTeam(false);
+      refreshList();
+      // Auto-expand the new team's cockpit so the admin lands on the
+      // very thing they just created with empty Staff / Roster / Next
+      // event sections prompting the next step.
+      if (newTeamId) setExpandedTeamId(newTeamId);
+    } catch (err) {
+      console.error('[admin-teams] create team failed', err);
+      alert('Could not create the team. Try again.');
+    } finally {
+      setCreatingTeam(false);
+    }
+  };
+
   const saveQuickEvent = async (teamId: string) => {
     const title = quickDraft.title.trim();
     const date = quickDraft.date;
@@ -504,13 +555,14 @@ const AdminTeams: React.FC = () => {
             Every team in the club. Expand a row to drive its activation funnel, archive it, or delete it. Archived teams stay reachable from the drawer at the bottom for stats and restores.
           </p>
         </div>
-        <Link
-          to="/teams"
+        <button
+          type="button"
+          onClick={openCreateTeam}
           className="shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand-primary hover:bg-brand-primary text-brand-primary-fg text-sm font-bold shadow-md"
         >
           <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
           <span className="hidden sm:inline">New team</span>
-        </Link>
+        </button>
       </div>
 
       {showProgress && !loaded && (
@@ -524,13 +576,14 @@ const AdminTeams: React.FC = () => {
           <div className="rounded-2xl bg-surface-elevated ring-1 ring-line-default/10 p-10 text-center">
             <p className="text-ink-primary/85 font-semibold mb-1">No active teams yet</p>
             <p className="text-ink-primary/50 text-sm mb-4">Create your first team to start driving it through the activation funnel.</p>
-            <Link
-              to="/teams"
+            <button
+              type="button"
+              onClick={openCreateTeam}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand-primary hover:bg-brand-primary text-brand-primary-fg text-sm font-bold"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
               New team
-            </Link>
+            </button>
           </div>
         ) : (
           <ul className="space-y-3 animate-fade-in">
@@ -996,6 +1049,85 @@ const AdminTeams: React.FC = () => {
             })}
           </ul>
         )}
+
+        {/* Create team modal — opens from "New team" in the header.
+            On success, auto-expands the newly-created team's card so
+            the admin sees the cockpit with empty Staff / Roster /
+            Next event sections prompting next steps. */}
+        <Sheet
+          open={showCreateTeam}
+          onClose={() => { if (!creatingTeam) setShowCreateTeam(false); }}
+          kicker="Club admin"
+          title="New team"
+          subtitle="Name your team and get going. You can edit everything after."
+          size="md"
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setShowCreateTeam(false)} disabled={creatingTeam}>Cancel</Button>
+              <Button variant="primary" onClick={submitCreateTeam} disabled={creatingTeam}>{creatingTeam ? 'Creating…' : 'Create team'}</Button>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <label className="block">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-ink-primary/60">Name</span>
+              <input
+                type="text"
+                value={createDraft.name}
+                onChange={(e) => setCreateDraft((d) => ({ ...d, name: e.target.value }))}
+                className="mt-1 w-full px-3 py-2 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-sm text-ink-primary focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                placeholder="Pride U13"
+                autoFocus
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-ink-primary/60">Age group</span>
+                <input
+                  type="text"
+                  value={createDraft.ageGroup}
+                  onChange={(e) => setCreateDraft((d) => ({ ...d, ageGroup: e.target.value }))}
+                  className="mt-1 w-full px-3 py-2 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-sm text-ink-primary focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                  placeholder="U13"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-ink-primary/60">Format</span>
+                <select
+                  value={createDraft.format}
+                  onChange={(e) => setCreateDraft((d) => ({ ...d, format: e.target.value }))}
+                  className="mt-1 w-full px-3 py-2 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-sm text-ink-primary focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                >
+                  {FORMAT_OPTIONS.map((f) => <option key={f} value={f}>{f}</option>)}
+                </select>
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-ink-primary/60">Season</span>
+                <input
+                  type="text"
+                  value={createDraft.season}
+                  onChange={(e) => setCreateDraft((d) => ({ ...d, season: e.target.value }))}
+                  className="mt-1 w-full px-3 py-2 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-sm text-ink-primary focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                  placeholder="Fall 2026"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-ink-primary/60">Audience</span>
+                <select
+                  value={createDraft.audienceType}
+                  onChange={(e) => setCreateDraft((d) => ({ ...d, audienceType: e.target.value as 'youth' | 'adult' }))}
+                  className="mt-1 w-full px-3 py-2 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-sm text-ink-primary focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                >
+                  <option value="youth">Youth</option>
+                  <option value="adult">Adult</option>
+                </select>
+              </label>
+            </div>
+            <p className="text-[11px] text-ink-primary/50">After you create, the team opens with empty Staff, Roster, and Next event sections so you can fill them in from one place.</p>
+          </div>
+        </Sheet>
 
         {/* Add player modal — mounts only when a team is targeted.
             Patrick 2026-12-19: 'I should be able to add players from

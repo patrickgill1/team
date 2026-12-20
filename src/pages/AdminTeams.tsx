@@ -1,13 +1,16 @@
 // @ts-nocheck
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import { collection, getDocs, query, where, doc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../utils/firebase';
 import { useAuth } from '../hooks/useAuth';
 import { useClubId as useClubIdHook } from '../hooks/useClubId';
 import { isClubAdmin as checkIsClubAdmin } from '../utils/helpers';
 import TeamFunnelStepper from '../components/team/TeamFunnelStepper';
+import AddPlayerModal from '../components/people/AddPlayerModal';
 import type { Team, TeamFunnelStageKey } from '../types';
+
+const FORMAT_OPTIONS = ['4v4', '7v7', '9v9', '11v11'] as const;
 
 // Admin teams cockpit — lists every team in the club with its
 // activation funnel state at a glance. The "Teams to activate" chip
@@ -53,6 +56,20 @@ const AdminTeams: React.FC = () => {
   // Per-team action lock — disables Archive/Delete buttons while a
   // worker call is in flight so double-taps don't fire twice.
   const [busyTeamId, setBusyTeamId] = useState<string | null>(null);
+
+  // Inline team-detail editor state. Patrick 2026-12-19: 'if i go to
+  // teams, there is nothing i can really do past the activation of a
+  // team. I should be able to edit a team, modify, add players from
+  // the teams menu.' Inline edits land name/ageGroup/format/season/
+  // league directly on the team doc via the client SDK (same security
+  // rules the coach-facing /teams page uses). Deeper edits (colors,
+  // homeField, audience type) still live on /teams for now.
+  const [editingDetailsId, setEditingDetailsId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<{ name: string; ageGroup: string; format: string; season: string; league: string }>({ name: '', ageGroup: '', format: '7v7', season: '', league: '' });
+  const [savingDetails, setSavingDetails] = useState(false);
+  // AddPlayerModal mount guard — only mount when a team id is set so
+  // the modal's internal state resets cleanly per-team.
+  const [addPlayerTeamId, setAddPlayerTeamId] = useState<string | null>(null);
 
   useEffect(() => {
     if (loaded) { setShowProgress(false); return; }
@@ -234,6 +251,40 @@ const AdminTeams: React.FC = () => {
     await deleteTeam(team);
   };
 
+  const startEditDetails = (team: Team) => {
+    setEditingDetailsId(team.id);
+    setEditDraft({
+      name: team.name || '',
+      ageGroup: (team as any).ageGroup || '',
+      format: FORMAT_OPTIONS.includes((team as any).format) ? (team as any).format : '7v7',
+      season: (team as any).season || '',
+      league: (team as any).league || '',
+    });
+  };
+  const cancelEditDetails = () => { setEditingDetailsId(null); setSavingDetails(false); };
+  const saveDetails = async (teamId: string) => {
+    const name = editDraft.name.trim();
+    if (!name) { alert('Team name is required.'); return; }
+    setSavingDetails(true);
+    try {
+      await updateDoc(doc(db, 'teams', teamId), {
+        name,
+        ageGroup: editDraft.ageGroup.trim(),
+        format: editDraft.format,
+        season: editDraft.season.trim(),
+        league: editDraft.league.trim(),
+        updatedAt: serverTimestamp(),
+      });
+      setEditingDetailsId(null);
+      refreshList();
+    } catch (err) {
+      console.error('[admin-teams] save details failed', err);
+      alert('Could not save the changes. Try again.');
+    } finally {
+      setSavingDetails(false);
+    }
+  };
+
   // Use the helper (not the raw flag). See SeasonWizard for the full
   // reason — tl;dr: the flag is reserved for platform owners, so a
   // "Start a club, I'm not a coach" admin gets role:'club_admin' but
@@ -325,6 +376,145 @@ const AdminTeams: React.FC = () => {
                   </button>
                   {isExpanded && (
                     <div className="px-3 pb-4 pt-1 border-t border-line-default/5 animate-fade-in space-y-3">
+                      {/* Team details: display + inline edit. Patrick
+                          2026-12-19: this surface used to dead-end at
+                          activation / archive. Inline editor covers the
+                          80% case (name, age, format, season, league).
+                          Kit colors, home field, audience type still
+                          live on /teams for now. */}
+                      {editingDetailsId === team.id ? (
+                        <div className="rounded-xl bg-surface-base/60 ring-1 ring-line-default/10 p-3 space-y-2">
+                          <div className="text-[10px] font-extrabold tracking-widest uppercase text-ink-primary/50 mb-1">Edit team</div>
+                          <label className="block">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-ink-primary/60">Name</span>
+                            <input
+                              type="text"
+                              value={editDraft.name}
+                              onChange={(e) => setEditDraft((d) => ({ ...d, name: e.target.value }))}
+                              className="mt-1 w-full px-3 py-2 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-sm text-ink-primary focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                              placeholder="Team name"
+                            />
+                          </label>
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="block">
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-ink-primary/60">Age group</span>
+                              <input
+                                type="text"
+                                value={editDraft.ageGroup}
+                                onChange={(e) => setEditDraft((d) => ({ ...d, ageGroup: e.target.value }))}
+                                className="mt-1 w-full px-3 py-2 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-sm text-ink-primary focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                                placeholder="U13"
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-ink-primary/60">Format</span>
+                              <select
+                                value={editDraft.format}
+                                onChange={(e) => setEditDraft((d) => ({ ...d, format: e.target.value }))}
+                                className="mt-1 w-full px-3 py-2 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-sm text-ink-primary focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                              >
+                                {FORMAT_OPTIONS.map((f) => <option key={f} value={f}>{f}</option>)}
+                              </select>
+                            </label>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="block">
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-ink-primary/60">Season</span>
+                              <input
+                                type="text"
+                                value={editDraft.season}
+                                onChange={(e) => setEditDraft((d) => ({ ...d, season: e.target.value }))}
+                                className="mt-1 w-full px-3 py-2 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-sm text-ink-primary focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                                placeholder="Fall 2026"
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-ink-primary/60">League</span>
+                              <input
+                                type="text"
+                                value={editDraft.league}
+                                onChange={(e) => setEditDraft((d) => ({ ...d, league: e.target.value }))}
+                                className="mt-1 w-full px-3 py-2 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-sm text-ink-primary focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                                placeholder="UYSA"
+                              />
+                            </label>
+                          </div>
+                          <div className="flex items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => saveDetails(team.id)}
+                              disabled={savingDetails}
+                              className="flex-1 inline-flex items-center justify-center px-3 py-2 rounded-lg bg-brand-primary hover:bg-brand-primary text-brand-primary-fg text-xs font-bold uppercase tracking-wider transition-colors disabled:opacity-50"
+                            >
+                              {savingDetails ? 'Saving…' : 'Save'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={cancelEditDetails}
+                              disabled={savingDetails}
+                              className="px-3 py-2 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-ink-primary/80 text-xs font-bold uppercase tracking-wider hover:bg-line-default/5 transition-colors disabled:opacity-50"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                          <p className="text-[10px] text-ink-primary/40 pt-1">For kit colors, home field, or audience type, open the full team page.</p>
+                        </div>
+                      ) : (
+                        <div className="rounded-xl bg-surface-base/60 ring-1 ring-line-default/10 p-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[10px] font-extrabold tracking-widest uppercase text-ink-primary/50">Team</div>
+                              <div className="text-[13px] font-bold text-ink-primary mt-0.5 truncate">{team.name}</div>
+                              <div className="text-[11px] text-ink-primary/55 mt-0.5">
+                                {(team as any).ageGroup || 'No age set'} · {(team as any).format || '—'} · {(team as any).season || 'No season'}
+                                {(team as any).league ? ` · ${(team as any).league}` : ''}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); startEditDetails(team); }}
+                              className="shrink-0 px-2.5 py-1.5 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-ink-primary/80 text-[11px] font-bold uppercase tracking-wider hover:bg-line-default/5 transition-colors"
+                            >
+                              Edit
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Quick actions. Add player opens the shared
+                          AddPlayerModal pre-targeted to this team. Staff
+                          and events deep-link to the specialized surfaces
+                          — bringing those inline is a future ship. */}
+                      <div className="grid grid-cols-3 gap-2">
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); setAddPlayerTeamId(team.id); }}
+                          className="inline-flex flex-col items-center justify-center gap-1 px-2 py-2.5 rounded-lg bg-surface-base/60 ring-1 ring-line-default/15 hover:bg-line-default/5 transition-colors"
+                          title="Add a player to this team"
+                        >
+                          <svg className="w-4 h-4 text-brand-primary-soft" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" /></svg>
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-ink-primary/80">Add player</span>
+                        </button>
+                        <Link
+                          to="/team/staff"
+                          onClick={(e) => { e.stopPropagation(); try { localStorage.setItem('selectedTeamId', team.id); } catch {} }}
+                          className="inline-flex flex-col items-center justify-center gap-1 px-2 py-2.5 rounded-lg bg-surface-base/60 ring-1 ring-line-default/15 hover:bg-line-default/5 transition-colors"
+                          title="Manage head coach, assistants, and managers"
+                        >
+                          <svg className="w-4 h-4 text-brand-primary-soft" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" /></svg>
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-ink-primary/80">Staff</span>
+                        </Link>
+                        <Link
+                          to="/calendar"
+                          onClick={(e) => { e.stopPropagation(); try { localStorage.setItem('selectedTeamId', team.id); } catch {} }}
+                          className="inline-flex flex-col items-center justify-center gap-1 px-2 py-2.5 rounded-lg bg-surface-base/60 ring-1 ring-line-default/15 hover:bg-line-default/5 transition-colors"
+                          title="Schedule a practice, match, or event"
+                        >
+                          <svg className="w-4 h-4 text-brand-primary-soft" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-ink-primary/80">Schedule</span>
+                        </Link>
+                      </div>
+
                       {/* Share-the-sign-up-link affordance on the admin
                           surface too — Patrick 2026-10-22: "still not
                           seeing where to get the link to share with
@@ -422,6 +612,22 @@ const AdminTeams: React.FC = () => {
               );
             })}
           </ul>
+        )}
+
+        {/* Add player modal — mounts only when a team is targeted.
+            Patrick 2026-12-19: 'I should be able to add players from
+            the teams menu.' Uses the shared AddPlayerModal so the
+            flow matches /people exactly (parent invite, guest window,
+            adult-team self-signup toggle). Refreshes the team list on
+            close to pick up roster-affected funnel stages. */}
+        {addPlayerTeamId && (
+          <AddPlayerModal
+            clubTeams={teams.map((t) => ({ id: t.id, name: t.name, clubId: (t as any).clubId, audienceType: (t as any).audienceType }))}
+            defaultTeamId={addPlayerTeamId}
+            currentUid={(userData as any)?.uid || ''}
+            onClose={() => setAddPlayerTeamId(null)}
+            onCreated={() => { refreshList(); }}
+          />
         )}
 
         {/* Archived teams drawer — admin-only reach into retired teams

@@ -3876,8 +3876,18 @@ async function stampStageFor(
 // 2026-07-09: "you can add a kid and it is in firestore, but they
 // disappear from the squad".
 //
-// Idempotent + safe to spam: only ADDS teamIds (no removes), only
-// touches teams where the caller is genuinely on coachIds. No body.
+// Hardened 2026-12-20 (Patrick's Stealth / Deranged coachIds loss):
+// expanded discovery to all four staff fields the Staff page writes
+// (coachIds, assistantCoachIds, managerIds, headCoachId scalar).
+// Mirror asst/head uids back into coachIds when missing — that's
+// where the drift class "head coach but coachIds empty" (U13 Indoor
+// couldn't load for Patrick) is repaired. Managers stay off coachIds
+// per security model (they're not coaches), but their teamIds still
+// land on the user doc so the Staff page / chat / calendar surfaces
+// return.
+//
+// Idempotent + safe to spam: only ADDS teamIds (no removes), mirrors
+// arrayUnion only. No body.
 // ────────────────────────────────────────────────────────────────
 async function handleUsersHealTeamMembership(req: Request, env: Env, _payload: any): Promise<Response> {
   const claims = await requireUser(req, env);
@@ -3908,23 +3918,66 @@ async function handleUsersHealTeamMembership(req: Request, env: Env, _payload: a
   const role = currentUser?.data?.role || null;
   const clubIds = Array.isArray(currentUser?.data?.clubIds) ? currentUser.data.clubIds : [];
 
-  // Find every team whose coachIds contains this uid. Firestore's
-  // structured query supports array-contains on a single field.
-  const coachTeams = await runQuery(pid, 'teams', [
-    { field: 'coachIds', op: 'ARRAY_CONTAINS', value: claims.uid },
-  ], sa, 200).catch(err => {
-    console.warn('[heal] runQuery failed', err?.message || err);
-    return [];
-  });
-  const coachTeamIds = coachTeams.map(t => t.id).filter(Boolean);
+  // Find every team the caller holds any staff seat on. Firestore
+  // structured queries can't OR across fields, so fan out four
+  // parallel queries and union the results.
+  const [coachTeams, asstTeams, mgrTeams, headTeams] = await Promise.all([
+    runQuery(pid, 'teams', [{ field: 'coachIds', op: 'ARRAY_CONTAINS', value: claims.uid }], sa, 200)
+      .catch(err => { console.warn('[heal] coachIds query failed', err?.message || err); return []; }),
+    runQuery(pid, 'teams', [{ field: 'assistantCoachIds', op: 'ARRAY_CONTAINS', value: claims.uid }], sa, 200)
+      .catch(err => { console.warn('[heal] assistantCoachIds query failed', err?.message || err); return []; }),
+    runQuery(pid, 'teams', [{ field: 'managerIds', op: 'ARRAY_CONTAINS', value: claims.uid }], sa, 200)
+      .catch(err => { console.warn('[heal] managerIds query failed', err?.message || err); return []; }),
+    runQuery(pid, 'teams', [{ field: 'headCoachId', op: 'EQUAL', value: claims.uid }], sa, 200)
+      .catch(err => { console.warn('[heal] headCoachId query failed', err?.message || err); return []; }),
+  ]);
 
-  // Union heal source: teams from coachIds discovery + legacy teamId
-  // (some accounts have teamId singular but no teamIds — the AddPlayer
-  // client rule and PlayerList subscription both check teamIds, so
-  // failing to lift the legacy value silently strands them).
-  const healSet = new Set<string>(coachTeamIds);
+  // Mirror drift: any team where the caller is asst / head but NOT
+  // on coachIds gets patched. That closes the Patrick-shaped bug
+  // where team.headCoachId = uid but coachIds = [] — every requireC-
+  // oachOfTeam check 403s because coachIds is the security field.
+  //
+  // Skip managerIds: team managers legitimately live off coachIds
+  // (they get READ via user.teamIds, not WRITE as coaches).
+  const needsCoachMirror = new Set<string>();
+  const coachIdsAlready = new Set<string>(coachTeams.map(t => t.id).filter(Boolean));
+  for (const t of [...asstTeams, ...headTeams]) {
+    if (!t?.id) continue;
+    if (coachIdsAlready.has(t.id)) continue;
+    const arr = Array.isArray(t?.data?.coachIds) ? t.data.coachIds as string[] : [];
+    if (!arr.includes(claims.uid)) needsCoachMirror.add(t.id);
+  }
+  const mirrored: string[] = [];
+  for (const teamId of needsCoachMirror) {
+    try {
+      await commitDocumentTransforms(
+        pid,
+        `teams/${teamId}`,
+        [{ fieldPath: 'coachIds', kind: 'arrayUnion', value: claims.uid }],
+        null,
+        sa,
+      );
+      mirrored.push(teamId);
+    } catch (err) {
+      console.warn('[heal] coachIds mirror failed', teamId, (err as Error)?.message || err);
+    }
+  }
+
+  // Union heal source: every teamId the caller holds any staff seat
+  // on + legacy teamId (some accounts have teamId singular but no
+  // teamIds — AddPlayer client rule + PlayerList subscription both
+  // check teamIds, so failing to lift the legacy value strands them).
+  const healSet = new Set<string>();
+  for (const t of coachTeams) if (t?.id) healSet.add(t.id);
+  for (const t of asstTeams) if (t?.id) healSet.add(t.id);
+  for (const t of mgrTeams) if (t?.id) healSet.add(t.id);
+  for (const t of headTeams) if (t?.id) healSet.add(t.id);
   if (legacyTeamId) healSet.add(legacyTeamId);
   const heal = Array.from(healSet);
+  const coachTeamIds = Array.from(new Set([
+    ...coachTeams.map(t => t.id).filter(Boolean),
+    ...mirrored,
+  ]));
 
   const toAdd = heal.filter(id => !existing.includes(id));
   if (toAdd.length > 0) {
@@ -3959,8 +4012,10 @@ async function handleUsersHealTeamMembership(req: Request, env: Env, _payload: a
   // Custom claims: heal is also the natural place to reconcile the
   // JWT claim payload with the just-updated teamIds set. Fire-and-
   // forget — mutation stays committed if the Identity Toolkit call
-  // fails (see refreshClaimsForUid comment).
-  if (toAdd.length > 0) {
+  // fails (see refreshClaimsForUid comment). Also fire when we only
+  // mirrored into team.coachIds — the uid is a new coach-for-rules
+  // from the client's perspective.
+  if (toAdd.length > 0 || mirrored.length > 0) {
     refreshClaimsForUid(claims.uid, pid, sa);
   }
 
@@ -3969,6 +4024,10 @@ async function handleUsersHealTeamMembership(req: Request, env: Env, _payload: a
     added: toAdd,
     teamIds: finalTeamIds,
     foundTeams: coachTeamIds.length,
+    foundAsst: asstTeams.length,
+    foundManager: mgrTeams.length,
+    foundHead: headTeams.length,
+    mirroredCoachIds: mirrored,
     legacyTeamId,
     role,
     clubIds,

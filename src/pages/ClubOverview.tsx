@@ -7,6 +7,7 @@ import { useAuth } from '../hooks/useAuth';
 import { useTeam } from '../contexts/TeamContext';
 import { useFirestore } from '../hooks/useFirestore';
 import { useClubId } from '../hooks/useClubId';
+import ClubCommandFeed from '../components/club/ClubCommandFeed';
 import { useClubScopes } from '../hooks/useClubScopes';
 import { isClubAdmin, getPlayerPositionsLabel, formatDateTime } from '../utils/helpers';
 import Header from '../components/common/Header';
@@ -629,6 +630,7 @@ const ClubOverview: React.FC = () => {
               <TodayTab
                 teams={teams}
                 teamStats={teamStats}
+                clubId={scopedClubId || ''}
                 coachNameByUid={(uid: string) => userByUid.get(uid)?.name || ''}
                 search={search}
                 setSearch={setSearch}
@@ -703,6 +705,7 @@ function ageBucket(raw: string | undefined): { key: string; label: string; sort:
 const TodayTab: React.FC<{
   teams: any[];
   teamStats: any;
+  clubId: string;
   coachNameByUid: (uid: string) => string;
   search: string;
   setSearch: (s: string) => void;
@@ -710,7 +713,7 @@ const TodayTab: React.FC<{
   onBroadcast: () => void;
   onNewTeam: () => void;
   onSendOffer: () => void;
-}> = ({ teams, teamStats, coachNameByUid, search, setSearch, onTeamClick, onBroadcast, onNewTeam, onSendOffer }) => (
+}> = ({ teams, teamStats, clubId, coachNameByUid, search, setSearch, onTeamClick, onBroadcast, onNewTeam, onSendOffer }) => (
   <div className="space-y-3">
     {/* Needs-attention summary (existing cockpit — richer feed lands
         in the next phase). AdminCockpit already pulls the real
@@ -749,6 +752,12 @@ const TodayTab: React.FC<{
         <div className="text-[10px] text-ink-primary/50 mt-0.5">Roster + pricing</div>
       </button>
     </div>
+
+    {/* Club Command — unified live activity feed. One stream of every
+        meaningful signal across the whole club, filterable by kind,
+        each row tapping through to the appropriate detail surface.
+        Answers "what happened since yesterday" without 6 page opens. */}
+    {clubId && <ClubCommandFeed clubId={clubId} />}
 
     {/* Teams snapshot — folded in from the retired Overview tab so
         the age-group summary stays reachable from the Today surface.

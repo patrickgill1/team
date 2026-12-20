@@ -70,6 +70,13 @@ const AdminTeams: React.FC = () => {
   // AddPlayerModal mount guard — only mount when a team id is set so
   // the modal's internal state resets cleanly per-team.
   const [addPlayerTeamId, setAddPlayerTeamId] = useState<string | null>(null);
+  // Per-team roster cache. Lazy-loaded when a team is expanded so we
+  // don't pay to pull every club's roster on page mount. Patrick
+  // 2026-12-19: 'It would be nice to look into teams and see the
+  // players. I would be looking there for players if I saw a button
+  // that said teams.'
+  const [rosters, setRosters] = useState<Record<string, Array<{ id: string; name: string; jerseyNumber?: string; profilePhotoUrl?: string; parentIds?: string[]; isAdultPlayer?: boolean }>>>({});
+  const [loadingRoster, setLoadingRoster] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (loaded) { setShowProgress(false); return; }
@@ -167,6 +174,54 @@ const AdminTeams: React.FC = () => {
   }, [availableClubIds.join('|'), directTeamIds.join('|'), reloadKey]);
 
   const refreshList = () => setReloadKey((k) => k + 1);
+
+  // Pull the roster for a single team. Separate from the team-list
+  // fetch so a new player added via the cockpit modal refreshes just
+  // that team's list without re-fetching every team doc.
+  const loadRosterFor = async (teamId: string) => {
+    setLoadingRoster((s) => ({ ...s, [teamId]: true }));
+    try {
+      const snap = await getDocs(query(
+        collection(db, 'players'),
+        where('teamIds', 'array-contains', teamId),
+      ));
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) }))
+        .filter((p: any) => p.isActive !== false)
+        .map((p: any) => ({
+          id: p.id,
+          name: p.name || 'Unnamed player',
+          jerseyNumber: p.jerseyNumber || undefined,
+          profilePhotoUrl: p.profilePhotoUrl || undefined,
+          parentIds: Array.isArray(p.parentIds) ? p.parentIds : [],
+          isAdultPlayer: p.isAdultPlayer === true,
+        }))
+        .sort((a, b) => {
+          const aJ = parseInt(a.jerseyNumber || '', 10);
+          const bJ = parseInt(b.jerseyNumber || '', 10);
+          const aHas = !isNaN(aJ);
+          const bHas = !isNaN(bJ);
+          if (aHas && bHas) return aJ - bJ;
+          if (aHas) return -1;
+          if (bHas) return 1;
+          return (a.name || '').localeCompare(b.name || '');
+        });
+      setRosters((r) => ({ ...r, [teamId]: list }));
+    } catch (err) {
+      console.warn(`[admin-teams] roster load for ${teamId} failed`, err);
+    } finally {
+      setLoadingRoster((s) => ({ ...s, [teamId]: false }));
+    }
+  };
+
+  // Lazy-fetch the roster the first time a team is expanded. Cached
+  // across expands so re-opening is instant.
+  useEffect(() => {
+    if (!expandedTeamId) return;
+    if (rosters[expandedTeamId] || loadingRoster[expandedTeamId]) return;
+    loadRosterFor(expandedTeamId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expandedTeamId]);
 
   // Archive: soft-delete via worker /teams/archive. Hides the team
   // from parents, players, and the default club admin list — admins
@@ -481,6 +536,59 @@ const AdminTeams: React.FC = () => {
                         </div>
                       )}
 
+                      {/* Roster. Patrick 2026-12-19: 'It would be
+                          nice to look into teams and see the players.
+                          I would be looking there for players if I saw
+                          a button that said teams.' Compact list, each
+                          row taps to the player profile. "No parent"
+                          hint when a youth player has an empty
+                          parentIds (invite not claimed yet). */}
+                      {(() => {
+                        const roster = rosters[team.id];
+                        const loading = loadingRoster[team.id];
+                        return (
+                          <div className="rounded-xl bg-surface-base/60 ring-1 ring-line-default/10 p-3">
+                            <div className="flex items-center justify-between mb-2">
+                              <div className="text-[10px] font-extrabold tracking-widest uppercase text-ink-primary/50">
+                                Roster{roster ? ` · ${roster.length}` : ''}
+                              </div>
+                            </div>
+                            {loading && !roster ? (
+                              <div className="text-xs text-ink-primary/40">Loading players…</div>
+                            ) : !roster ? null : roster.length === 0 ? (
+                              <div className="text-xs text-ink-primary/55">No players yet. Use Add player below.</div>
+                            ) : (
+                              <ul className="divide-y divide-line-default/5 -mx-1">
+                                {roster.map((p) => {
+                                  const needsParent = !p.isAdultPlayer && (!p.parentIds || p.parentIds.length === 0);
+                                  return (
+                                    <li key={p.id}>
+                                      <Link
+                                        to={`/player/${p.id}`}
+                                        onClick={(e) => e.stopPropagation()}
+                                        className="flex items-center gap-2.5 py-1.5 px-1 rounded hover:bg-line-default/[0.04] transition-colors"
+                                      >
+                                        {p.jerseyNumber ? (
+                                          <span className="shrink-0 w-7 h-7 rounded-full bg-brand-primary/15 text-brand-primary-soft text-[11px] font-black inline-flex items-center justify-center tabular-nums ring-1 ring-brand-primary/30">{p.jerseyNumber}</span>
+                                        ) : p.profilePhotoUrl ? (
+                                          <img src={p.profilePhotoUrl} alt="" className="shrink-0 w-7 h-7 rounded-full object-cover ring-1 ring-line-default/15" />
+                                        ) : (
+                                          <span className="shrink-0 w-7 h-7 rounded-full bg-surface-elevated ring-1 ring-line-default/15 inline-flex items-center justify-center text-[10px] font-bold text-ink-primary/40">{(p.name || '?').slice(0, 1).toUpperCase()}</span>
+                                        )}
+                                        <span className="text-[13px] font-semibold text-ink-primary/90 truncate flex-1">{p.name}</span>
+                                        {needsParent && (
+                                          <span className="shrink-0 text-[9px] font-extrabold tracking-widest uppercase px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300/85 ring-1 ring-amber-400/20">No parent</span>
+                                        )}
+                                      </Link>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            )}
+                          </div>
+                        );
+                      })()}
+
                       {/* Quick actions. Add player opens the shared
                           AddPlayerModal pre-targeted to this team. Staff
                           and events deep-link to the specialized surfaces
@@ -626,7 +734,14 @@ const AdminTeams: React.FC = () => {
             defaultTeamId={addPlayerTeamId}
             currentUid={(userData as any)?.uid || ''}
             onClose={() => setAddPlayerTeamId(null)}
-            onCreated={() => { refreshList(); }}
+            onCreated={() => {
+              // Invalidate THIS team's roster cache so the new player
+              // shows up on the card without a full page reload.
+              // refreshList() also bumps the funnel stepper counts.
+              const tid = addPlayerTeamId;
+              if (tid) loadRosterFor(tid);
+              refreshList();
+            }}
           />
         )}
 

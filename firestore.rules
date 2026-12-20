@@ -2161,6 +2161,15 @@ service cloud.firestore {
         && request.auth.token.email == 'patrickgill4@gmail.com';
     }
 
+    // Consistency sweep audit — one doc per day keyed by ISO date,
+    // written only by the worker's service account (bypasses rules).
+    // Platform owner can read the history to spot drift trends.
+    match /consistency_sweeps/{dayId} {
+      allow read: if request.auth != null
+        && request.auth.token.email == 'patrickgill4@gmail.com';
+      allow write: if false;
+    }
+
     match /surveys/{surveyId} {
       allow read: if true;
       // 2026-08-14 gate split: dropped canCoachWrite. Creator must

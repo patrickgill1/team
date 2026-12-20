@@ -36,6 +36,7 @@ import {
 import { runWeeklyDigest, runWeeklyTeamWallDigest } from './digest';
 import { runRegistrationDrips } from './drips';
 import { runTrialExpirySweep } from './trialExpiry';
+import { runConsistencySweep } from './consistencySweep';
 import { runEventReminders } from './eventReminders';
 import { runPotmAutoCreate } from './potmAutoCreate';
 import { runAdminWeeklyRoundup } from './adminDigest';
@@ -1271,14 +1272,21 @@ async function scheduledHandler(event: ScheduledEvent, env: Env, ctx: ExecutionC
     // (fail-loud beats silent regression on a new counter name).
     const cronHadWork = (r: any): boolean => {
       if (!r || typeof r !== 'object') return false;
-      const counters = ['sent', 'sentEvents', 'processed', 'created', 'flipped', 'total'];
+      const counters = ['sent', 'sentEvents', 'processed', 'created', 'flipped', 'total', 'userTeamIdsPatched', 'coachIdsMirrored'];
       for (const k of counters) {
         if (typeof r[k] === 'number' && r[k] > 0) return true;
       }
       if (Array.isArray(r.errors) && r.errors.length > 0) return true;
       // Unknown shape — err toward logging so a new counter name
       // doesn't silently hide real work.
-      const knownKeys = new Set([...counters, 'errors', 'ok', 'skipped']);
+      const knownKeys = new Set([
+        ...counters,
+        'errors', 'ok', 'skipped',
+        // Consistency sweep bookkeeping — surfaced in the audit doc
+        // and worth including in a logged entry when there IS work,
+        // but a run with zero drift is quiet.
+        'teamsScanned', 'teamsSkipped', 'staffSeen', 'phantomUsersSkipped', 'errorCount',
+      ]);
       for (const k of Object.keys(r)) if (!knownKeys.has(k)) return true;
       return false;
     };
@@ -1313,6 +1321,17 @@ async function scheduledHandler(event: ScheduledEvent, env: Env, ctx: ExecutionC
       // the flag and won't surface the paywall until the flag flips.
       ctx.waitUntil(
         runTrialExpirySweep(env).then(logIfWork('[cron] trial expiry sweep'))
+      );
+      // Nightly staff-drift reconciliation. Walks every team, mirrors
+      // coachIds/assistantCoachIds/managerIds/headCoachId into
+      // user.teamIds (read fan-out) and mirrors asst/head uids into
+      // team.coachIds (security-rule fan-out). Writes
+      // consistency_sweeps/{YYYY-MM-DD} summary. The sign-in heal
+      // endpoint catches drift per-user-per-sign-in; this catches
+      // everyone at once overnight so a dormant coach doesn't sit in
+      // a broken state for weeks.
+      ctx.waitUntil(
+        runConsistencySweep(env).then(logIfWork('[cron] consistency sweep'))
       );
       // Post-game POTM auto-create. Scans events past their date but
       // within 48h, type=game, opt-outs honored, no existing voting,

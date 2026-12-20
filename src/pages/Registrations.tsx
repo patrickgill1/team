@@ -6,7 +6,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { isClubAdmin } from '../utils/helpers';
 import { logActivity } from '../utils/activityLog';
 import { sendPushToParentEmails } from '../utils/notify';
-import type { Registration } from '../types';
+import type { Registration, Activity } from '../types';
 import RegistrationBlastModal from '../components/club/RegistrationBlastModal';
 import BulkEmailModal from '../components/club/BulkEmailModal';
 import { useClubId } from '../hooks/useClubId';
@@ -50,6 +50,14 @@ const Registrations: React.FC = () => {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkRunning, setBulkRunning] = useState(false);
   const [showBulkEmail, setShowBulkEmail] = useState(false);
+
+  // Cockpit expansion — one row at a time. Lazy-load activity timeline
+  // per registration; small N per reg so a single query is fine.
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [actsByReg, setActsByReg] = useState<Record<string, Activity[]>>({});
+  const [loadingActs, setLoadingActs] = useState<Record<string, boolean>>({});
+  const [noteDraft, setNoteDraft] = useState<Record<string, string>>({});
+  const [savingNote, setSavingNote] = useState<string | null>(null);
 
   useEffect(() => {
     if (!allowed) { setLoading(false); return; }
@@ -182,6 +190,60 @@ const Registrations: React.FC = () => {
 
   const clearSelection = () => setSelected(new Set());
 
+  const loadActivitiesFor = async (regId: string) => {
+    if (actsByReg[regId]) return;
+    setLoadingActs(p => ({ ...p, [regId]: true }));
+    try {
+      const snap = await getDocs(query(collection(db, 'activities'), where('registrationId', '==', regId)));
+      const list = snap.docs.map(d => {
+        const data = d.data() as any;
+        return {
+          id: d.id,
+          ...data,
+          createdAt: data.createdAt?.toDate?.() || new Date(data.createdAt || Date.now()),
+        } as Activity;
+      });
+      list.sort((a, b) => (b.createdAt as any).getTime() - (a.createdAt as any).getTime());
+      setActsByReg(p => ({ ...p, [regId]: list }));
+    } catch (err) {
+      console.warn('activities load failed', err);
+      setActsByReg(p => ({ ...p, [regId]: [] }));
+    } finally {
+      setLoadingActs(p => ({ ...p, [regId]: false }));
+    }
+  };
+
+  const toggleExpand = (regId: string) => {
+    const next = expandedId === regId ? null : regId;
+    setExpandedId(next);
+    if (next) void loadActivitiesFor(next);
+  };
+
+  const saveNote = async (r: Registration) => {
+    const text = (noteDraft[r.id] || '').trim();
+    if (!text) return;
+    setSavingNote(r.id);
+    try {
+      await logActivity({
+        clubId: r.clubId,
+        kind: 'note_added',
+        registrationId: r.id,
+        playerId: r.playerId || undefined,
+        parentEmail: r.parents[0]?.email,
+        seasonId: r.seasonId,
+        actorUid: userData?.uid,
+        actorName: userData?.name,
+        payload: { note: text },
+      });
+      setNoteDraft(p => ({ ...p, [r.id]: '' }));
+      // Force reload the timeline for this registration.
+      setActsByReg(p => { const n = { ...p }; delete n[r.id]; return n; });
+      await loadActivitiesFor(r.id);
+    } finally {
+      setSavingNote(null);
+    }
+  };
+
   const handleStatusChange = async (r: Registration, next: StatusKey) => {
     try {
       await updateDoc(doc(db, 'registrations', r.id), {
@@ -313,12 +375,20 @@ const Registrations: React.FC = () => {
             <ul className="divide-y divide-line-default/5">
               {visible.map(r => {
                 const tone = STATUS_TONES[r.status] || STATUS_TONES.pending_payment;
+                const isExpanded = expandedId === r.id;
                 return (
-                  <li key={r.id} className="px-4 py-3 hover:bg-line-default/[0.05]">
+                  <li key={r.id} className={`hover:bg-line-default/[0.05] ${isExpanded ? 'bg-line-default/[0.03]' : ''}`}>
+                    <div
+                      className="px-4 py-3 cursor-pointer"
+                      onClick={() => toggleExpand(r.id)}
+                      role="button"
+                      aria-expanded={isExpanded}
+                    >
                     <div className="flex items-start gap-3">
                       <input
                         type="checkbox"
                         checked={selected.has(r.id)}
+                        onClick={(e) => e.stopPropagation()}
                         onChange={() => toggleSelect(r.id)}
                         className="mt-1 w-4 h-4 rounded border-line-default/15 text-brand-primary focus:ring-brand-primary"
                         title="Select for bulk action"
@@ -337,6 +407,13 @@ const Registrations: React.FC = () => {
                           <span className={`ml-auto text-[10px] font-extrabold tracking-widest uppercase px-2 py-0.5 rounded ${tone.bg} ${tone.text} ring-1 ${tone.ring}`}>
                             {tone.label}
                           </span>
+                          <svg
+                            className={`w-4 h-4 text-ink-primary/40 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                            fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"
+                            aria-hidden="true"
+                          >
+                            <polyline points="6 9 12 15 18 9"/>
+                          </svg>
                         </div>
                         <div className="text-xs text-ink-primary/65 mb-0.5">
                           {r.player.gender} · DOB {r.player.dateOfBirth}
@@ -373,7 +450,7 @@ const Registrations: React.FC = () => {
                       </div>
                     </div>
                     {/* Status actions */}
-                    <div className="mt-2 flex flex-wrap items-center gap-1">
+                    <div className="mt-2 flex flex-wrap items-center gap-1" onClick={(e) => e.stopPropagation()}>
                       {r.promotedToPlayerId && (
                         <Link
                           to={`/club/person/${r.promotedToPlayerId}`}
@@ -406,6 +483,103 @@ const Registrations: React.FC = () => {
                         </button>
                       )}
                     </div>
+                    </div>
+                    {isExpanded && (
+                      <div className="px-4 pb-4 pt-1 border-t border-line-default/10 bg-surface-base/40">
+                        <div className="grid gap-4 md:grid-cols-2">
+                          {/* Parent contacts expanded */}
+                          <div>
+                            <div className="text-[10px] font-extrabold tracking-widest uppercase text-ink-primary/50 mb-1.5">
+                              Parents
+                            </div>
+                            <ul className="space-y-1.5">
+                              {r.parents.map((p, idx) => (
+                                <li key={idx} className="text-xs">
+                                  <div className="font-bold text-ink-primary">
+                                    {p.firstName} {p.lastName}
+                                    {p.relationship ? <span className="font-normal text-ink-primary/50"> · {p.relationship}</span> : null}
+                                  </div>
+                                  <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-ink-primary/65">
+                                    {p.email && (
+                                      <a
+                                        href={`mailto:${p.email}`}
+                                        className="text-brand-primary-soft hover:underline"
+                                        onClick={(e) => e.stopPropagation()}
+                                      >
+                                        {p.email}
+                                      </a>
+                                    )}
+                                    {p.phone && (
+                                      <a
+                                        href={`tel:${p.phone.replace(/[^0-9+]/g, '')}`}
+                                        className="text-brand-primary-soft hover:underline"
+                                        onClick={(e) => e.stopPropagation()}
+                                      >
+                                        {p.phone}
+                                      </a>
+                                    )}
+                                  </div>
+                                </li>
+                              ))}
+                            </ul>
+                            <div className="mt-3 text-[10px] font-extrabold tracking-widest uppercase text-ink-primary/50 mb-1.5">
+                              Add note
+                            </div>
+                            <div onClick={(e) => e.stopPropagation()}>
+                              <textarea
+                                value={noteDraft[r.id] || ''}
+                                onChange={(e) => setNoteDraft(p => ({ ...p, [r.id]: e.target.value }))}
+                                placeholder="Internal note (talked to mom, pricing question, etc)"
+                                rows={2}
+                                className="w-full text-xs rounded-lg border border-line-default/15 px-2 py-1.5 bg-surface-elevated text-ink-primary resize-none"
+                              />
+                              <div className="mt-1.5 flex justify-end">
+                                <button
+                                  type="button"
+                                  disabled={savingNote === r.id || !(noteDraft[r.id] || '').trim()}
+                                  onClick={() => void saveNote(r)}
+                                  className="text-[10px] font-extrabold uppercase tracking-widest px-2 py-1 rounded bg-brand-primary text-white hover:bg-brand-primary/150 disabled:opacity-40"
+                                >
+                                  {savingNote === r.id ? 'Saving…' : 'Save note'}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                          {/* Activity timeline */}
+                          <div>
+                            <div className="text-[10px] font-extrabold tracking-widest uppercase text-ink-primary/50 mb-1.5">
+                              Timeline
+                            </div>
+                            {loadingActs[r.id] ? (
+                              <div className="text-xs text-ink-primary/50 italic">Loading…</div>
+                            ) : !actsByReg[r.id] || actsByReg[r.id].length === 0 ? (
+                              <div className="text-xs text-ink-primary/50 italic">
+                                No activity recorded yet. Submitted {(r.createdAt as any)?.toLocaleDateString?.() || ''}.
+                              </div>
+                            ) : (
+                              <ul className="space-y-1.5">
+                                {actsByReg[r.id].map(a => {
+                                  const { label, detail } = describeActivity(a);
+                                  const when = (a.createdAt as any)?.toLocaleDateString?.() || '';
+                                  return (
+                                    <li key={a.id} className="text-xs leading-snug">
+                                      <div className="flex items-baseline gap-2">
+                                        <span className="font-bold text-ink-primary">{label}</span>
+                                        <span className="text-[10px] text-ink-primary/40 tabular-nums">{when}</span>
+                                      </div>
+                                      {detail && <div className="text-ink-primary/65">{detail}</div>}
+                                      {a.actorName && (
+                                        <div className="text-[10px] text-ink-primary/40">by {a.actorName}</div>
+                                      )}
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </li>
                 );
               })}
@@ -538,6 +712,43 @@ async function notifyFunnelTransition(r: Registration, next: StatusKey): Promise
   }
   if (!msg) return;
   void sendPushToParentEmails(parentEmails, msg);
+}
+
+// Compact label/detail for an Activity row in the timeline. Keep the
+// label short and sortable at a glance; put freeform payload in detail.
+function describeActivity(a: Activity): { label: string; detail?: string } {
+  const p = a.payload || {};
+  switch (a.kind) {
+    case 'registration_submitted': return { label: 'Registration submitted' };
+    case 'registration_paid': return { label: 'Payment received', detail: p.amount ? `$${(p.amount / 100).toFixed(2)}` : undefined };
+    case 'tryout_invited': return { label: 'Invited to tryout' };
+    case 'offer_sent': return { label: 'Offer sent', detail: p.teamName ? `to ${p.teamName}` : undefined };
+    case 'offer_accepted': return { label: 'Offer accepted', detail: p.teamName };
+    case 'offer_declined': return { label: 'Offer declined', detail: p.teamName };
+    case 'player_promoted': return { label: 'Promoted to player', detail: p.teamName };
+    case 'email_sent': return { label: 'Email sent', detail: p.subject };
+    case 'fee_charged': return { label: 'Fee charged', detail: p.amount ? `$${(p.amount / 100).toFixed(2)}` : undefined };
+    case 'coupon_redeemed': return { label: 'Coupon redeemed', detail: p.code };
+    case 'note_added': {
+      if (p.note) return { label: 'Note', detail: p.note };
+      if (p.fromStatus && p.toStatus) return { label: 'Status change', detail: `${p.fromStatus} to ${p.toStatus}` };
+      return { label: 'Note' };
+    }
+    case 'form_signed': return { label: 'Form signed', detail: p.formName };
+    case 'form_unsigned': return { label: 'Form unsigned', detail: p.formName };
+    case 'task_created': return { label: 'Task created', detail: p.title };
+    case 'task_assigned': return { label: 'Task assigned', detail: p.title };
+    case 'task_completed': return { label: 'Task completed', detail: p.title };
+    case 'task_reopened': return { label: 'Task reopened', detail: p.title };
+    case 'registration_refunded': return { label: 'Refunded', detail: p.amount ? `$${(p.amount / 100).toFixed(2)}` : undefined };
+    case 'installments_split': return { label: 'Installments created', detail: p.count ? `${p.count} payments` : undefined };
+    case 'installment_paid': return { label: 'Installment paid', detail: p.amount ? `$${(p.amount / 100).toFixed(2)}` : undefined };
+    case 'installment_waived': return { label: 'Installment waived' };
+    case 'medical_updated': return { label: 'Medical updated' };
+    case 'household_linked': return { label: 'Household linked' };
+    case 'household_unlinked': return { label: 'Household unlinked' };
+    default: return { label: String(a.kind).replace(/_/g, ' ') };
+  }
 }
 
 export default Registrations;

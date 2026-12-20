@@ -134,6 +134,42 @@ const People: React.FC = () => {
   const [bulkTarget, setBulkTarget] = useState<string>('');
   const [bulkBusy, setBulkBusy] = useState(false);
 
+  // Inline parent-row expand. Patrick 2026-12-20 directed the
+  // cockpit pattern across admin surfaces. Parents had no detail
+  // page — tapping did nothing, so "Kids: Ava, Hunter" was dead
+  // text. Expanded row lazy-loads the actual player docs so each
+  // kid becomes an actionable mini-row (tap to profile).
+  const [expandedParentKey, setExpandedParentKey] = useState<string | null>(null);
+  const [kidsByParentUid, setKidsByParentUid] = useState<Record<string, Array<{ id: string; name: string; photoURL?: string; teamIds: string[] }>>>({});
+  const [loadingKids, setLoadingKids] = useState<Record<string, boolean>>({});
+  const loadKidsFor = async (parentUid: string) => {
+    if (!parentUid) return;
+    setLoadingKids((s) => ({ ...s, [parentUid]: true }));
+    try {
+      const { collection: fsCollection, getDocs: fsGetDocs, query: fsQuery, where: fsWhere } = await import('firebase/firestore');
+      const { db } = await import('../utils/firebase');
+      const snap = await fsGetDocs(fsQuery(
+        fsCollection(db, 'players'),
+        fsWhere('parentIds', 'array-contains', parentUid),
+      ));
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) }))
+        .filter((p: any) => p.isActive !== false)
+        .map((p: any) => ({
+          id: p.id,
+          name: p.name || 'Unnamed player',
+          photoURL: p.profilePhotoUrl || undefined,
+          teamIds: Array.isArray(p.teamIds) ? p.teamIds : (p.teamId ? [p.teamId] : []),
+        }))
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      setKidsByParentUid((m) => ({ ...m, [parentUid]: list }));
+    } catch (err) {
+      console.warn('[people] kids load failed', err);
+    } finally {
+      setLoadingKids((s) => ({ ...s, [parentUid]: false }));
+    }
+  };
+
   // Multi-team scoped: this page iterates over the union of the
   // user's teams, so "staff on ANY of my teams" is the correct
   // canViewDirectory gate. Widens the previous global isCoach() check
@@ -687,6 +723,66 @@ const People: React.FC = () => {
                   )}
                 </li>
               );
+              // Parent rows: inline-expand to show their kids. The
+              // kids load lazily on first expand and cache per uid.
+              // Skip in selectMode so bulk-select interactions don't
+              // double-fire with expand toggles.
+              if (p.role === 'parent' && !selectMode && (p as any).uid) {
+                const puid = (p as any).uid as string;
+                const isParentExpanded = expandedParentKey === key;
+                const kids = kidsByParentUid[puid];
+                const loadingKidsHere = loadingKids[puid];
+                const teamNameForKid = (tids: string[]): string => tids.map((t) => teamNameById[t] || '').filter(Boolean).join(', ');
+                return (
+                  <div key={key}>
+                    <div
+                      onClick={() => {
+                        const next = isParentExpanded ? null : key;
+                        setExpandedParentKey(next);
+                        if (next && !kids && !loadingKidsHere) loadKidsFor(puid);
+                      }}
+                      className="cursor-pointer"
+                    >
+                      {RowInner}
+                    </div>
+                    {isParentExpanded && (
+                      <div className="px-3 pb-3 pt-1 border-b border-line-default/5 bg-surface-base/40 animate-fade-in">
+                        <div className="text-[10px] font-extrabold tracking-widest uppercase text-ink-primary/50 mb-2">Kids{kids ? ` · ${kids.length}` : ''}</div>
+                        {loadingKidsHere && !kids ? (
+                          <div className="text-xs text-ink-primary/40">Loading…</div>
+                        ) : !kids ? null : kids.length === 0 ? (
+                          <div className="text-xs text-ink-primary/55">No kids linked to this parent yet.</div>
+                        ) : (
+                          <ul className="divide-y divide-line-default/5">
+                            {kids.map((k) => (
+                              <li key={k.id}>
+                                <Link
+                                  to={`/player/${k.id}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="flex items-center gap-2.5 py-2 px-1 rounded hover:bg-line-default/[0.05] transition-colors"
+                                >
+                                  {k.photoURL ? (
+                                    <img src={k.photoURL} alt="" className="shrink-0 w-8 h-8 rounded-full object-cover ring-1 ring-line-default/15" />
+                                  ) : (
+                                    <span className="shrink-0 w-8 h-8 rounded-full bg-gradient-to-br from-slate-400 to-slate-600 text-white text-[12px] font-bold inline-flex items-center justify-center">{(k.name || '?').slice(0, 1).toUpperCase()}</span>
+                                  )}
+                                  <div className="flex-1 min-w-0">
+                                    <div className="text-[13px] font-semibold text-ink-primary/90 truncate">{k.name}</div>
+                                    {k.teamIds.length > 0 && (
+                                      <div className="text-[11px] text-ink-primary/50 truncate">{teamNameForKid(k.teamIds) || 'No team yet'}</div>
+                                    )}
+                                  </div>
+                                  <svg className="w-4 h-4 text-ink-primary/30 shrink-0" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6" /></svg>
+                                </Link>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
               return linkTo ? (
                 <Link to={linkTo} key={key}>{RowInner}</Link>
               ) : (

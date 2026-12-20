@@ -1091,7 +1091,16 @@ const Dashboard: React.FC = () => {
         const list = snap.docs
           .map(doc => ({ id: doc.id, ...(doc.data() as any) }))
           .filter((p: any) => p.isActive !== false && isGuestActive(p))
-          .filter((p: any) => Array.isArray(p.teamIds) ? p.teamIds.includes(nextEvent.teamId) : true)
+          // Strict team match — require an explicit teamIds hit or
+          // legacy singular teamId match. The older `: true` fallback
+          // leaked adult-self player docs (which carry teamId singular,
+          // no teamIds array) onto every team's per-kid picker, making
+          // the parent show up as their own kid on unrelated rosters.
+          .filter((p: any) => {
+            if (Array.isArray(p.teamIds) && p.teamIds.length > 0) return p.teamIds.includes(nextEvent.teamId);
+            if (typeof p.teamId === 'string' && p.teamId) return p.teamId === nextEvent.teamId;
+            return false;
+          })
           .map((p: any) => ({ id: p.id, name: p.name as string }))
           .sort((a, b) => a.name.localeCompare(b.name));
         setMyLinkedPlayers(list);

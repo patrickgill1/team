@@ -1,7 +1,7 @@
 // @ts-nocheck
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { collection, getDocs, query, where, doc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, getDocs, query, where, doc, updateDoc, serverTimestamp, addDoc, orderBy, limit, Timestamp } from 'firebase/firestore';
 import { db } from '../utils/firebase';
 import { useAuth } from '../hooks/useAuth';
 import { useClubId as useClubIdHook } from '../hooks/useClubId';
@@ -11,6 +11,17 @@ import AddPlayerModal from '../components/people/AddPlayerModal';
 import type { Team, TeamFunnelStageKey } from '../types';
 
 const FORMAT_OPTIONS = ['4v4', '7v7', '9v9', '11v11'] as const;
+const EVENT_TYPES = ['practice', 'game', 'event'] as const;
+
+function formatNextEvent(e: any): string {
+  if (!e) return '';
+  const d = e.date?.toDate?.() || (e.date ? new Date(e.date) : null);
+  if (!d || isNaN(d.getTime())) return e.title || 'Upcoming event';
+  const day = d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  const time = e.time || d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const label = e.type ? e.type.charAt(0).toUpperCase() + e.type.slice(1) : 'Event';
+  return `${day} · ${time} · ${label}${e.title ? ` — ${e.title}` : ''}`;
+}
 
 // Admin teams cockpit — lists every team in the club with its
 // activation funnel state at a glance. The "Teams to activate" chip
@@ -77,6 +88,19 @@ const AdminTeams: React.FC = () => {
   // that said teams.'
   const [rosters, setRosters] = useState<Record<string, Array<{ id: string; name: string; jerseyNumber?: string; profilePhotoUrl?: string; parentIds?: string[]; isAdultPlayer?: boolean }>>>({});
   const [loadingRoster, setLoadingRoster] = useState<Record<string, boolean>>({});
+  // Staff + next-event caches, same lazy-load-per-expand pattern as
+  // the roster. Patrick 2026-12-20: 'go ahead and move forward with
+  // those changes' (Phase B of the cockpit — show staff + next event
+  // inline so the admin doesn't deep-link out just to see state).
+  const [staffByTeam, setStaffByTeam] = useState<Record<string, Array<{ uid: string; name: string; role: 'head' | 'asst' | 'manager' }>>>({});
+  const [loadingStaff, setLoadingStaff] = useState<Record<string, boolean>>({});
+  const [nextEvents, setNextEvents] = useState<Record<string, any | null>>({});
+  const [loadingNextEvent, setLoadingNextEvent] = useState<Record<string, boolean>>({});
+  // Inline Quick-Schedule form state. Shown only when the admin clicks
+  // + Quick schedule on a team's "Next event" row.
+  const [quickScheduleTeamId, setQuickScheduleTeamId] = useState<string | null>(null);
+  const [quickDraft, setQuickDraft] = useState<{ title: string; type: string; date: string; time: string }>({ title: '', type: 'practice', date: '', time: '' });
+  const [savingQuickEvent, setSavingQuickEvent] = useState(false);
 
   useEffect(() => {
     if (loaded) { setShowProgress(false); return; }
@@ -214,14 +238,127 @@ const AdminTeams: React.FC = () => {
     }
   };
 
-  // Lazy-fetch the roster the first time a team is expanded. Cached
-  // across expands so re-opening is instant.
+  // Resolve staff uids on a team into display names. Head coach from
+  // the scalar headCoachId, assistants from assistantCoachIds,
+  // managers from managerIds. Managers aren't on coachIds by design
+  // (coach-id mirror memory). One users-in query per team (batched to
+  // 30, Firestore cap) so a 50-coach club is still a single round-trip.
+  const loadStaffFor = async (team: Team) => {
+    setLoadingStaff((s) => ({ ...s, [team.id]: true }));
+    try {
+      const headUid = String((team as any).headCoachId || '');
+      const asstUids: string[] = Array.isArray((team as any).assistantCoachIds) ? (team as any).assistantCoachIds.filter(Boolean) : [];
+      const mgrUids: string[] = Array.isArray((team as any).managerIds) ? (team as any).managerIds.filter(Boolean) : [];
+      const all = Array.from(new Set([headUid, ...asstUids, ...mgrUids].filter(Boolean)));
+      if (all.length === 0) {
+        setStaffByTeam((m) => ({ ...m, [team.id]: [] }));
+        return;
+      }
+      const { documentId } = await import('firebase/firestore');
+      const chunks: string[][] = [];
+      for (let i = 0; i < all.length; i += 30) chunks.push(all.slice(i, i + 30));
+      const snaps = await Promise.all(chunks.map((chunk) => getDocs(query(collection(db, 'users'), where(documentId(), 'in', chunk)))));
+      const names: Record<string, string> = {};
+      snaps.forEach((snap) => snap.forEach((d) => {
+        const data: any = d.data();
+        names[d.id] = data.name || data.displayName || data.email || 'Unknown';
+      }));
+      const rows: Array<{ uid: string; name: string; role: 'head' | 'asst' | 'manager' }> = [];
+      if (headUid) rows.push({ uid: headUid, name: names[headUid] || 'Unknown', role: 'head' });
+      asstUids.forEach((u) => { if (u !== headUid) rows.push({ uid: u, name: names[u] || 'Unknown', role: 'asst' }); });
+      mgrUids.forEach((u) => { if (u !== headUid && !asstUids.includes(u)) rows.push({ uid: u, name: names[u] || 'Unknown', role: 'manager' }); });
+      setStaffByTeam((m) => ({ ...m, [team.id]: rows }));
+    } catch (err) {
+      console.warn(`[admin-teams] staff load for ${team.id} failed`, err);
+    } finally {
+      setLoadingStaff((s) => ({ ...s, [team.id]: false }));
+    }
+  };
+
+  // Next upcoming event for a team — single doc, cheap. Query: events
+  // for this team with a date >= now, ordered ascending, limit 1.
+  const loadNextEventFor = async (teamId: string) => {
+    setLoadingNextEvent((s) => ({ ...s, [teamId]: true }));
+    try {
+      const now = Timestamp.now();
+      const snap = await getDocs(query(
+        collection(db, 'events'),
+        where('teamId', '==', teamId),
+        where('date', '>=', now),
+        orderBy('date', 'asc'),
+        limit(1),
+      ));
+      const e = snap.docs[0] ? { id: snap.docs[0].id, ...(snap.docs[0].data() as any) } : null;
+      setNextEvents((m) => ({ ...m, [teamId]: e }));
+    } catch (err) {
+      // Likely a missing composite index on first use. Soft-fail — the
+      // card just shows "No upcoming events" rather than crashing the
+      // page. Admin can still click the Quick schedule button.
+      console.warn(`[admin-teams] next event for ${teamId} failed (missing index?)`, err);
+      setNextEvents((m) => ({ ...m, [teamId]: null }));
+    } finally {
+      setLoadingNextEvent((s) => ({ ...s, [teamId]: false }));
+    }
+  };
+
+  // Lazy-fetch the roster + staff + next event the first time a team
+  // is expanded. All three cached across expands so re-opening is
+  // instant.
   useEffect(() => {
     if (!expandedTeamId) return;
-    if (rosters[expandedTeamId] || loadingRoster[expandedTeamId]) return;
-    loadRosterFor(expandedTeamId);
+    const team = teams.find((t) => t.id === expandedTeamId);
+    if (!rosters[expandedTeamId] && !loadingRoster[expandedTeamId]) loadRosterFor(expandedTeamId);
+    if (team && !staffByTeam[expandedTeamId] && !loadingStaff[expandedTeamId]) loadStaffFor(team);
+    if (!nextEvents.hasOwnProperty(expandedTeamId) && !loadingNextEvent[expandedTeamId]) loadNextEventFor(expandedTeamId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expandedTeamId]);
+
+  // Open the Quick schedule form for a team. Defaults date to today
+  // and time blank so the admin picks both explicitly.
+  const openQuickSchedule = (teamId: string) => {
+    const today = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const dateStr = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+    setQuickDraft({ title: '', type: 'practice', date: dateStr, time: '' });
+    setQuickScheduleTeamId(teamId);
+  };
+
+  const saveQuickEvent = async (teamId: string) => {
+    const title = quickDraft.title.trim();
+    const date = quickDraft.date;
+    const time = quickDraft.time;
+    if (!title) { alert('Event title is required.'); return; }
+    if (!date || !time) { alert('Date and time are required.'); return; }
+    const dt = new Date(`${date}T${time}`);
+    if (isNaN(dt.getTime())) { alert('Invalid date or time.'); return; }
+    setSavingQuickEvent(true);
+    try {
+      const created = await addDoc(collection(db, 'events'), {
+        teamId,
+        title,
+        type: quickDraft.type,
+        date: Timestamp.fromDate(dt),
+        time,
+        createdAt: serverTimestamp(),
+        createdBy: (userData as any)?.uid || null,
+      });
+      setQuickScheduleTeamId(null);
+      // Refresh the next-event card so it immediately reflects what
+      // the admin just scheduled.
+      setNextEvents((m) => {
+        const copy = { ...m };
+        delete copy[teamId];
+        return copy;
+      });
+      loadNextEventFor(teamId);
+      void created;
+    } catch (err) {
+      console.error('[admin-teams] quick event create failed', err);
+      alert('Could not save the event. Try again.');
+    } finally {
+      setSavingQuickEvent(false);
+    }
+  };
 
   // Archive: soft-delete via worker /teams/archive. Hides the team
   // from parents, players, and the default club admin list — admins
@@ -536,6 +673,53 @@ const AdminTeams: React.FC = () => {
                         </div>
                       )}
 
+                      {/* Staff. Shows head coach, assistants, and
+                          managers inline so an admin doesn't have to
+                          deep-link just to see WHO runs the team.
+                          Full staff edits (invite coach, transfer
+                          head, remove) stay on /team/staff — bringing
+                          that picker inline would bloat the card. */}
+                      {(() => {
+                        const staff = staffByTeam[team.id];
+                        const loading = loadingStaff[team.id];
+                        return (
+                          <div className="rounded-xl bg-surface-base/60 ring-1 ring-line-default/10 p-3">
+                            <div className="flex items-center justify-between mb-2">
+                              <div className="text-[10px] font-extrabold tracking-widest uppercase text-ink-primary/50">
+                                Staff{staff ? ` · ${staff.length}` : ''}
+                              </div>
+                              <Link
+                                to="/team/staff"
+                                onClick={(e) => { e.stopPropagation(); try { localStorage.setItem('selectedTeamId', team.id); } catch {} }}
+                                className="text-[10px] font-extrabold tracking-widest uppercase text-brand-primary-soft hover:text-brand-primary transition-colors"
+                              >
+                                Manage
+                              </Link>
+                            </div>
+                            {loading && !staff ? (
+                              <div className="text-xs text-ink-primary/40">Loading…</div>
+                            ) : !staff ? null : staff.length === 0 ? (
+                              <div className="text-xs text-ink-primary/55">No staff yet. Use Manage to invite a head coach.</div>
+                            ) : (
+                              <ul className="space-y-1">
+                                {staff.map((s) => (
+                                  <li key={`${s.uid}-${s.role}`} className="flex items-center gap-2">
+                                    <span className={`shrink-0 text-[9px] font-extrabold tracking-widest uppercase px-1.5 py-0.5 rounded ring-1 ${
+                                      s.role === 'head' ? 'bg-brand-primary/15 text-brand-primary-soft ring-brand-primary/30' :
+                                      s.role === 'asst' ? 'bg-surface-elevated text-ink-primary/70 ring-line-default/15' :
+                                      'bg-amber-500/10 text-amber-300/85 ring-amber-400/20'
+                                    }`}>
+                                      {s.role === 'head' ? 'Head' : s.role === 'asst' ? 'Asst' : 'Mgr'}
+                                    </span>
+                                    <span className="text-[13px] font-semibold text-ink-primary/90 truncate">{s.name}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        );
+                      })()}
+
                       {/* Roster. Patrick 2026-12-19: 'It would be
                           nice to look into teams and see the players.
                           I would be looking there for players if I saw
@@ -589,39 +773,130 @@ const AdminTeams: React.FC = () => {
                         );
                       })()}
 
-                      {/* Quick actions. Add player opens the shared
-                          AddPlayerModal pre-targeted to this team. Staff
-                          and events deep-link to the specialized surfaces
-                          — bringing those inline is a future ship. */}
-                      <div className="grid grid-cols-3 gap-2">
-                        <button
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); setAddPlayerTeamId(team.id); }}
-                          className="inline-flex flex-col items-center justify-center gap-1 px-2 py-2.5 rounded-lg bg-surface-base/60 ring-1 ring-line-default/15 hover:bg-line-default/5 transition-colors"
-                          title="Add a player to this team"
-                        >
-                          <svg className="w-4 h-4 text-brand-primary-soft" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" /></svg>
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-ink-primary/80">Add player</span>
-                        </button>
-                        <Link
-                          to="/team/staff"
-                          onClick={(e) => { e.stopPropagation(); try { localStorage.setItem('selectedTeamId', team.id); } catch {} }}
-                          className="inline-flex flex-col items-center justify-center gap-1 px-2 py-2.5 rounded-lg bg-surface-base/60 ring-1 ring-line-default/15 hover:bg-line-default/5 transition-colors"
-                          title="Manage head coach, assistants, and managers"
-                        >
-                          <svg className="w-4 h-4 text-brand-primary-soft" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" /></svg>
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-ink-primary/80">Staff</span>
-                        </Link>
-                        <Link
-                          to="/calendar"
-                          onClick={(e) => { e.stopPropagation(); try { localStorage.setItem('selectedTeamId', team.id); } catch {} }}
-                          className="inline-flex flex-col items-center justify-center gap-1 px-2 py-2.5 rounded-lg bg-surface-base/60 ring-1 ring-line-default/15 hover:bg-line-default/5 transition-colors"
-                          title="Schedule a practice, match, or event"
-                        >
-                          <svg className="w-4 h-4 text-brand-primary-soft" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-ink-primary/80">Schedule</span>
-                        </Link>
-                      </div>
+                      {/* Next event + inline Quick Schedule. Quick
+                          Schedule covers the 80% case (title + type +
+                          date + time); for recurring events, location,
+                          RSVP cap, fees, carpool etc. the admin opens
+                          the full calendar via "Open calendar". */}
+                      {(() => {
+                        const next = nextEvents[team.id];
+                        const loading = loadingNextEvent[team.id];
+                        const showingForm = quickScheduleTeamId === team.id;
+                        return (
+                          <div className="rounded-xl bg-surface-base/60 ring-1 ring-line-default/10 p-3">
+                            <div className="flex items-center justify-between mb-2">
+                              <div className="text-[10px] font-extrabold tracking-widest uppercase text-ink-primary/50">Next event</div>
+                              {!showingForm && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => { e.stopPropagation(); openQuickSchedule(team.id); }}
+                                  className="text-[10px] font-extrabold tracking-widest uppercase text-brand-primary-soft hover:text-brand-primary transition-colors"
+                                >
+                                  + Quick schedule
+                                </button>
+                              )}
+                            </div>
+                            {!showingForm && (
+                              loading && next === undefined ? (
+                                <div className="text-xs text-ink-primary/40">Loading…</div>
+                              ) : !next ? (
+                                <div className="text-xs text-ink-primary/55">No upcoming events for this team.</div>
+                              ) : (
+                                <Link
+                                  to={`/events/${next.id}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="block text-[13px] font-semibold text-ink-primary/90 hover:text-ink-primary transition-colors"
+                                >
+                                  {formatNextEvent(next)}
+                                </Link>
+                              )
+                            )}
+                            {showingForm && (
+                              <div className="space-y-2">
+                                <label className="block">
+                                  <span className="text-[11px] font-bold uppercase tracking-wider text-ink-primary/60">Title</span>
+                                  <input
+                                    type="text"
+                                    value={quickDraft.title}
+                                    onChange={(e) => setQuickDraft((d) => ({ ...d, title: e.target.value }))}
+                                    className="mt-1 w-full px-3 py-2 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-sm text-ink-primary focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                                    placeholder="Thursday practice"
+                                  />
+                                </label>
+                                <div className="grid grid-cols-3 gap-2">
+                                  <label className="block">
+                                    <span className="text-[11px] font-bold uppercase tracking-wider text-ink-primary/60">Type</span>
+                                    <select
+                                      value={quickDraft.type}
+                                      onChange={(e) => setQuickDraft((d) => ({ ...d, type: e.target.value }))}
+                                      className="mt-1 w-full px-3 py-2 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-sm text-ink-primary focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                                    >
+                                      {EVENT_TYPES.map((t) => <option key={t} value={t}>{t.charAt(0).toUpperCase() + t.slice(1)}</option>)}
+                                    </select>
+                                  </label>
+                                  <label className="block">
+                                    <span className="text-[11px] font-bold uppercase tracking-wider text-ink-primary/60">Date</span>
+                                    <input
+                                      type="date"
+                                      value={quickDraft.date}
+                                      onChange={(e) => setQuickDraft((d) => ({ ...d, date: e.target.value }))}
+                                      className="mt-1 w-full px-3 py-2 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-sm text-ink-primary focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                                    />
+                                  </label>
+                                  <label className="block">
+                                    <span className="text-[11px] font-bold uppercase tracking-wider text-ink-primary/60">Time</span>
+                                    <input
+                                      type="time"
+                                      value={quickDraft.time}
+                                      onChange={(e) => setQuickDraft((d) => ({ ...d, time: e.target.value }))}
+                                      className="mt-1 w-full px-3 py-2 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-sm text-ink-primary focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                                    />
+                                  </label>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => saveQuickEvent(team.id)}
+                                    disabled={savingQuickEvent}
+                                    className="flex-1 inline-flex items-center justify-center px-3 py-2 rounded-lg bg-brand-primary hover:bg-brand-primary text-brand-primary-fg text-xs font-bold uppercase tracking-wider transition-colors disabled:opacity-50"
+                                  >
+                                    {savingQuickEvent ? 'Saving…' : 'Save event'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => { setQuickScheduleTeamId(null); }}
+                                    disabled={savingQuickEvent}
+                                    className="px-3 py-2 rounded-lg bg-surface-elevated ring-1 ring-line-default/15 text-ink-primary/80 text-xs font-bold uppercase tracking-wider hover:bg-line-default/5 transition-colors disabled:opacity-50"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                                <Link
+                                  to="/calendar"
+                                  onClick={(e) => { e.stopPropagation(); try { localStorage.setItem('selectedTeamId', team.id); } catch {} }}
+                                  className="block text-[10px] text-ink-primary/40 hover:text-ink-primary/60 text-center"
+                                >
+                                  Need recurrence, location, or RSVPs? Open the full calendar.
+                                </Link>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {/* Add player tile — the only remaining quick
+                          action in its own row now that Staff and
+                          Schedule have inline sections with their own
+                          action affordances. */}
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); setAddPlayerTeamId(team.id); }}
+                        className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-surface-base/60 ring-1 ring-line-default/15 hover:bg-line-default/5 transition-colors"
+                        title="Add a player to this team"
+                      >
+                        <svg className="w-4 h-4 text-brand-primary-soft" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" /></svg>
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-ink-primary/80">Add player</span>
+                      </button>
 
                       {/* Share-the-sign-up-link affordance on the admin
                           surface too — Patrick 2026-10-22: "still not

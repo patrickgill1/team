@@ -8,6 +8,7 @@ import { useTeam } from '../contexts/TeamContext';
 import { useFirestore } from '../hooks/useFirestore';
 import { useClubId } from '../hooks/useClubId';
 import ClubCommandFeed from '../components/club/ClubCommandFeed';
+import NeedsAttentionFeed from '../components/club/NeedsAttentionFeed';
 import { useClubScopes } from '../hooks/useClubScopes';
 import { isClubAdmin, getPlayerPositionsLabel, formatDateTime } from '../utils/helpers';
 import Header from '../components/common/Header';
@@ -719,6 +720,11 @@ const TodayTab: React.FC<{
         in the next phase). AdminCockpit already pulls the real
         counts for teams-to-activate, inactive teams, etc. */}
     <AdminCockpit />
+
+    {/* Needs Attention — specific overdue items to resolve (unpaid
+        regs > 48h, offers waiting > 72h, teams missing a head coach).
+        Collapses itself when nothing needs the admin's attention. */}
+    {clubId && <NeedsAttentionFeed clubId={clubId} />}
 
     {/* Quick actions — three durable club-wide actions. Kept simple
         because the new tab bar carries everything else; these are the

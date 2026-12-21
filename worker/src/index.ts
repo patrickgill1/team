@@ -1272,7 +1272,7 @@ async function scheduledHandler(event: ScheduledEvent, env: Env, ctx: ExecutionC
     // (fail-loud beats silent regression on a new counter name).
     const cronHadWork = (r: any): boolean => {
       if (!r || typeof r !== 'object') return false;
-      const counters = ['sent', 'sentEvents', 'processed', 'created', 'flipped', 'total', 'userTeamIdsPatched', 'coachIdsMirrored'];
+      const counters = ['sent', 'sentEvents', 'processed', 'created', 'flipped', 'total', 'userTeamIdsPatched', 'coachIdsMirrored', 'teamPlayerIdsMirrored'];
       for (const k of counters) {
         if (typeof r[k] === 'number' && r[k] > 0) return true;
       }

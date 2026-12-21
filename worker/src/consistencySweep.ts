@@ -11,8 +11,14 @@
  *     mirrored into team.coachIds (the security field). Managers stay
  *     off coachIds — they are not coaches for firestore.rules purposes.
  *
- * NOT in phase 1 (future expansions):
- *   - player.teamIds ↔ team.playerIds reconcile
+ * Phase 2 scope (2026-12-21): PLAYER drift reconcile.
+ *   - For each active team, query players where teamIds array-contains
+ *     the team id; arrayUnion any missing ids into team.playerIds.
+ *     Keeps the (otherwise stale) team.playerIds field honest for the
+ *     adult-player role gate (helpers.ts) and the "Roster locked"
+ *     onboarding step (TeamFunnelStepper).
+ *
+ * NOT in scope yet:
  *   - soft-deleted player prune from team.playerIds
  *   - parentIds ↔ user.children reconcile
  *
@@ -25,7 +31,7 @@
  */
 
 import { ServiceAccount } from './fcm';
-import { commitDocumentTransforms, getDocument, listDocuments, patchDocument } from './firestore';
+import { commitDocumentTransforms, getDocument, listDocuments, patchDocument, runQuery } from './firestore';
 
 interface SweepEnv {
   FCM_SERVICE_ACCOUNT?: string;
@@ -39,6 +45,7 @@ export interface SweepResult {
   staffSeen: number;
   userTeamIdsPatched: number;
   coachIdsMirrored: number;
+  teamPlayerIdsMirrored: number;
   phantomUsersSkipped: number;
   errorCount: number;
   errors: string[];
@@ -52,6 +59,7 @@ export async function runConsistencySweep(env: SweepEnv): Promise<SweepResult> {
     staffSeen: 0,
     userTeamIdsPatched: 0,
     coachIdsMirrored: 0,
+    teamPlayerIdsMirrored: 0,
     phantomUsersSkipped: 0,
     errorCount: 0,
     errors: [],
@@ -182,6 +190,39 @@ export async function runConsistencySweep(env: SweepEnv): Promise<SweepResult> {
         stats.errors.push(`team.coachIds mirror ${teamId}: ${String(err?.message || err).slice(0, 150)}`);
       }
     }
+
+    // Pass 3: team.playerIds backfill. Ask Firestore directly for every
+    // player whose teamIds includes this team, then arrayUnion any that
+    // the team doc is missing. Idempotent; never removes — only unions.
+    try {
+      const rostered = await runQuery(
+        projectId,
+        'players',
+        [{ field: 'teamIds', op: 'ARRAY_CONTAINS', value: teamId }],
+        sa,
+        500,
+      );
+      const teamPlayerIds: string[] = Array.isArray(team.data?.playerIds) ? team.data.playerIds : [];
+      const haveSet = new Set<string>(teamPlayerIds);
+      const missing: string[] = [];
+      for (const p of rostered) {
+        if (!p.id) continue;
+        if (p.data?.isActive === false) continue;
+        if (!haveSet.has(p.id)) missing.push(p.id);
+      }
+      if (missing.length > 0) {
+        await commitDocumentTransforms(
+          projectId,
+          `teams/${teamId}`,
+          [{ fieldPath: 'playerIds', kind: 'arrayUnion', value: missing }],
+          null,
+          sa,
+        );
+        stats.teamPlayerIdsMirrored += missing.length;
+      }
+    } catch (err: any) {
+      stats.errors.push(`team.playerIds mirror ${teamId}: ${String(err?.message || err).slice(0, 150)}`);
+    }
   }
 
   stats.errorCount = stats.errors.length;
@@ -195,12 +236,13 @@ export async function runConsistencySweep(env: SweepEnv): Promise<SweepResult> {
   try {
     await patchDocument(projectId, `consistency_sweeps/${todayISO}`, {
       runAt: new Date(),
-      kind: 'staff-drift-phase1',
+      kind: 'staff-drift-phase2',
       teamsScanned: stats.teamsScanned,
       teamsSkipped: stats.teamsSkipped,
       staffSeen: stats.staffSeen,
       userTeamIdsPatched: stats.userTeamIdsPatched,
       coachIdsMirrored: stats.coachIdsMirrored,
+      teamPlayerIdsMirrored: stats.teamPlayerIdsMirrored,
       phantomUsersSkipped: stats.phantomUsersSkipped,
       errorCount: stats.errorCount,
       errors: stats.errors.slice(0, 20),

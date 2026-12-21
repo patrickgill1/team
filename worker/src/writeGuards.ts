@@ -3634,6 +3634,14 @@ async function handlePlayersSetTeams(req: Request, env: Env, payload: any): Prom
   const newTeamIds: string[] = Array.isArray(payload?.teamIds)
     ? payload.teamIds.filter((t: any) => typeof t === 'string' && t)
     : [];
+  // scopeTeamIds (2026-12-20): see /users/set-teams. Same fix class —
+  // People.tsx scopes `player.teamIds` to the current club, so a
+  // full-replacement save would otherwise strip the player from every
+  // team in other clubs (shared-player case).
+  const scopeTeamIds: string[] | null = Array.isArray(payload?.scopeTeamIds)
+    ? (payload.scopeTeamIds as any[]).filter((t): t is string => typeof t === 'string' && !!t)
+    : null;
+  const inScope = (t: string) => !scopeTeamIds || scopeTeamIds.includes(t);
   if (!playerId) return json({ ok: false, error: 'player_id_required' }, 400);
   const player = await getDocument(pid, `players/${playerId}`, sa).catch(() => null);
   if (!player?.data) return json({ ok: false, error: 'player_not_found' }, 404);
@@ -3641,14 +3649,17 @@ async function handlePlayersSetTeams(req: Request, env: Env, payload: any): Prom
     ? player.data.teamIds
     : (player.data.teamId ? [player.data.teamId] : []);
   const added = newTeamIds.filter(t => !oldTeamIds.includes(t));
-  const removed = oldTeamIds.filter(t => !newTeamIds.includes(t));
+  const removed = oldTeamIds.filter(t => !newTeamIds.includes(t) && inScope(t));
+  const effectiveTeamIds = scopeTeamIds
+    ? Array.from(new Set([...oldTeamIds.filter(t => !inScope(t)), ...newTeamIds]))
+    : newTeamIds;
   // Caller must coach every team on either side of the diff.
   for (const t of [...added, ...removed]) {
     await requireCoachOfTeam(req, env, t);
   }
   const patch: Record<string, any> = {
-    teamIds: newTeamIds,
-    teamId: newTeamIds[0] || '',
+    teamIds: effectiveTeamIds,
+    teamId: effectiveTeamIds[0] || '',
     updatedAt: new Date(),
   };
   await patchDocument(pid, `players/${playerId}`, patch, sa);
@@ -3704,13 +3715,30 @@ async function handlePlayersSetTeams(req: Request, env: Env, payload: any): Prom
   if (added.length > 0 || removed.length > 0) {
     for (const parentUid of parentIds) refreshClaimsForUid(parentUid, pid, sa);
   }
-  return json({ ok: true });
+  return json({
+    ok: true,
+    added: added.length,
+    removed: removed.length,
+    scoped: scopeTeamIds !== null,
+    effectiveTeamIds,
+  });
 }
 
 // ────────────────────────────────────────────────────────────────
 // /users/set-teams — bulk assign a STAFF user (coach/team_manager)
 // to a set of teams. Used by People page staff editor + bulk-assign.
-// Body: { targetUid, teamIds }  (destructive set)
+// Body: { targetUid, teamIds, scopeTeamIds? }
+//
+// scopeTeamIds (2026-12-20): the teams the caller was looking at when
+// they made this edit. Only removals INSIDE scope are applied — teams
+// the caller never saw stay on the target. Without this, a coach on
+// multiple clubs could lose every cross-club membership because
+// People.tsx scopes its view (and thus `person.teamIds`) to one
+// club's teams, and the legacy "teamIds = full replacement" semantics
+// would silently strip the rest. (See Patrick / Stealth FC / Deranged
+// FC coachIds loss investigation.) Omit the param for the old
+// full-replacement behavior.
+//
 // Caller must coach every team on either side of the diff.
 // ────────────────────────────────────────────────────────────────
 async function handleUsersSetTeams(req: Request, env: Env, payload: any): Promise<Response> {
@@ -3720,6 +3748,10 @@ async function handleUsersSetTeams(req: Request, env: Env, payload: any): Promis
   const newTeamIds: string[] = Array.isArray(payload?.teamIds)
     ? payload.teamIds.filter((t: any) => typeof t === 'string' && t)
     : [];
+  const scopeTeamIds: string[] | null = Array.isArray(payload?.scopeTeamIds)
+    ? (payload.scopeTeamIds as any[]).filter((t): t is string => typeof t === 'string' && !!t)
+    : null;
+  const inScope = (t: string) => !scopeTeamIds || scopeTeamIds.includes(t);
   if (!targetUid) return json({ ok: false, error: 'target_uid_required' }, 400);
   const target = await getDocument(pid, `users/${targetUid}`, sa).catch(() => null);
   if (!target?.data) return json({ ok: false, error: 'target_not_found' }, 404);
@@ -3727,7 +3759,13 @@ async function handleUsersSetTeams(req: Request, env: Env, payload: any): Promis
     ? target.data.teamIds
     : (target.data.teamId ? [target.data.teamId] : []);
   const added = newTeamIds.filter(t => !oldTeamIds.includes(t));
-  const removed = oldTeamIds.filter(t => !newTeamIds.includes(t));
+  const removed = oldTeamIds.filter(t => !newTeamIds.includes(t) && inScope(t));
+  // Effective final list: keep every out-of-scope team the target was
+  // already on, then apply the in-scope edit. When scope is null this
+  // collapses to newTeamIds (legacy full-replacement).
+  const effectiveTeamIds = scopeTeamIds
+    ? Array.from(new Set([...oldTeamIds.filter(t => !inScope(t)), ...newTeamIds]))
+    : newTeamIds;
   for (const t of [...added, ...removed]) {
     await requireCoachOfTeam(req, env, t);
   }
@@ -3754,12 +3792,18 @@ async function handleUsersSetTeams(req: Request, env: Env, payload: any): Promis
   await patchDocument(
     pid,
     `users/${targetUid}`,
-    { teamIds: newTeamIds, teamId: newTeamIds[0] || '', updatedAt: new Date() },
+    { teamIds: effectiveTeamIds, teamId: effectiveTeamIds[0] || '', updatedAt: new Date() },
     sa,
   );
-  // Reconcile target's custom claims — teamIds was fully replaced.
+  // Reconcile target's custom claims — teamIds was replaced.
   refreshClaimsForUid(targetUid, pid, sa);
-  return json({ ok: true });
+  return json({
+    ok: true,
+    added: added.length,
+    removed: removed.length,
+    scoped: scopeTeamIds !== null,
+    effectiveTeamIds,
+  });
 }
 
 // ────────────────────────────────────────────────────────────────

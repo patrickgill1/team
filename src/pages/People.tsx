@@ -823,7 +823,7 @@ const People: React.FC = () => {
               setBulkBusy(true);
               try {
                 const targets = filtered.filter(p => selectedIds.has(`${p.type}-${p.id}`));
-                await bulkAddToTeam(targets, bulkTarget, teams.find(t => t.id === bulkTarget));
+                await bulkAddToTeam(targets, bulkTarget, teams.find(t => t.id === bulkTarget), teams.map(t => t.id));
                 // Refresh memberships on the affected people in local state.
                 setPeople(prev => prev.map(p => {
                   if (!selectedIds.has(`${p.type}-${p.id}`)) return p;
@@ -986,6 +986,10 @@ const ManagePersonModal: React.FC<{
       const added = newTeamIds.filter(t => !oldTeamIds.includes(t));
       const removed = oldTeamIds.filter(t => !newTeamIds.includes(t));
 
+      // scopeTeamIds pins the diff to teams the editor can actually see
+      // (People scopes `person.teamIds` to the current club). Without
+      // this, any save silently stripped out-of-scope memberships.
+      const scopeTeamIds = teams.map(t => t.id);
       if (person.type === 'player') {
         // Player-side teamIds set — worker verifies caller coaches
         // every team on either side of the diff and fans out to
@@ -993,7 +997,7 @@ const ManagePersonModal: React.FC<{
         const { workerFetch } = await import('../utils/workerFetch');
         const r = await workerFetch('/players/set-teams', {
           method: 'POST',
-          body: JSON.stringify({ playerId: person.id, teamIds: newTeamIds }),
+          body: JSON.stringify({ playerId: person.id, teamIds: newTeamIds, scopeTeamIds }),
         });
         const d: any = await r.json().catch(() => ({}));
         if (!r.ok || !d?.ok) throw new Error(d?.error || `set-teams-${r.status}`);
@@ -1029,7 +1033,7 @@ const ManagePersonModal: React.FC<{
           const { workerFetch } = await import('../utils/workerFetch');
           const r = await workerFetch('/users/set-teams', {
             method: 'POST',
-            body: JSON.stringify({ targetUid: person.uid, teamIds: newTeamIds }),
+            body: JSON.stringify({ targetUid: person.uid, teamIds: newTeamIds, scopeTeamIds }),
           });
           const d: any = await r.json().catch(() => ({}));
           if (!r.ok || !d?.ok) throw new Error(d?.error || `set-teams-${r.status}`);
@@ -1110,7 +1114,8 @@ const ManagePersonModal: React.FC<{
 async function bulkAddToTeam(
   targets: Person[],
   teamId: string,
-  team?: { id: string; name: string; clubId?: string },
+  team: { id: string; name: string; clubId?: string } | undefined,
+  scopeTeamIds: string[],
 ) {
   const clubId = team?.clubId || 'club_unknown';
   const { workerFetch } = await import('../utils/workerFetch');
@@ -1120,7 +1125,7 @@ async function bulkAddToTeam(
     if (t.type === 'player') {
       const r = await workerFetch('/players/set-teams', {
         method: 'POST',
-        body: JSON.stringify({ playerId: t.id, teamIds: nextTeamIds }),
+        body: JSON.stringify({ playerId: t.id, teamIds: nextTeamIds, scopeTeamIds }),
       });
       const d: any = await r.json().catch(() => ({}));
       if (!r.ok || !d?.ok) throw new Error(d?.error || `bulk-player-${r.status}`);
@@ -1132,7 +1137,7 @@ async function bulkAddToTeam(
     } else if (t.uid) {
       const r = await workerFetch('/users/set-teams', {
         method: 'POST',
-        body: JSON.stringify({ targetUid: t.uid, teamIds: nextTeamIds }),
+        body: JSON.stringify({ targetUid: t.uid, teamIds: nextTeamIds, scopeTeamIds }),
       });
       const d: any = await r.json().catch(() => ({}));
       if (!r.ok || !d?.ok) throw new Error(d?.error || `bulk-staff-${r.status}`);

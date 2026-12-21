@@ -12,6 +12,7 @@ import { REQUIRED_COACH_CERT_KINDS, isGuestActive } from '../types';
 import CoachRecentMediaCard from '../components/coach/CoachRecentMediaCard';
 import CoachGrantXpModal from '../components/coach/CoachGrantXpModal';
 import XpIntroCard from '../components/coach/XpIntroCard';
+import TouchlineCard from '../components/team/TouchlineCard';
 
 /**
  * Coach cockpit — one-page landing for coaches. Mirror of /club for
@@ -53,7 +54,7 @@ const CERT_LABELS: Record<string, string> = {
 };
 
 const CoachCockpit: React.FC = () => {
-  const { userData } = useAuth();
+  const { userData, currentUser } = useAuth();
   const { selectedTeam, selectedTeamId } = useTeam();
   const [nextEvent, setNextEvent] = useState<CalendarEvent | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -274,6 +275,15 @@ const CoachCockpit: React.FC = () => {
         )}
 
         <div className={`transition-opacity duration-300 ease-out ${loaded ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
+          {/* Touchline — state-of-the-team pulse card. Self-hides when
+              all three panels (RSVP gap, chatter, last whistle) are
+              empty so quiet days don't clutter the cockpit. */}
+          {selectedTeamId && (
+            <div className="mb-3">
+              <TouchlineCard teamId={selectedTeamId} userUid={currentUser?.uid || null} />
+            </div>
+          )}
+
           {/* Next event mini */}
           {nextEvent ? (
             <Link

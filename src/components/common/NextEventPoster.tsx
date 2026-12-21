@@ -455,7 +455,11 @@ function RsvpButton({ tone, active, label, onClick }: {
     maybe: 'bg-amber-400 text-ink-primary ring-1 ring-amber-300/60 shadow-lg shadow-amber-500/30',
     no:    'bg-rose-500 text-white ring-1 ring-rose-300/60 shadow-lg shadow-rose-500/30',
   };
-  const inactiveStyles = 'bg-black/50 text-white/90 ring-1 ring-white/10 backdrop-blur-md hover:bg-black/60 theme-ok';
+  // Bump inactive contrast: on a dark hero photo the previous
+  // bg-black/50 + ring-white/10 pills disappeared into the grass. A
+  // thicker ring + darker fill + soft shadow keeps them legible on
+  // any photo without competing with the active color.
+  const inactiveStyles = 'bg-black/65 text-white ring-1 ring-white/25 backdrop-blur-md shadow-md shadow-black/30 hover:bg-black/75 theme-ok';
   return (
     <button
       type="button"
@@ -490,7 +494,7 @@ function MiniRsvpPill({ tone, active, label, onClick }: {
     maybe: 'bg-amber-400 text-ink-primary ring-1 ring-amber-300/60',
     no:    'bg-rose-500 text-white ring-1 ring-rose-300/60',
   };
-  const inactiveStyles = 'bg-black/50 text-white/85 ring-1 ring-white/10 hover:bg-black/65 theme-ok';
+  const inactiveStyles = 'bg-black/65 text-white ring-1 ring-white/25 shadow-sm shadow-black/30 hover:bg-black/75 theme-ok';
   return (
     <button
       type="button"

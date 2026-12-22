@@ -247,6 +247,64 @@ const MessageComposer: React.FC<MessageComposerProps> = ({
     if (fileRef.current) fileRef.current.value = '';
   };
 
+  // Native PHPicker path for iOS. iOS WKWebView's handling of
+  // <input type="file" multiple accept="image/*"> is unreliable —
+  // many invocations open UIImagePickerController, which is
+  // single-image only, instead of PHPicker with multi-select. The
+  // @capacitor/camera `pickImages` call goes straight to PHPickerVC
+  // on iOS 14+, so multi-select is guaranteed.
+  //
+  // Android stays on the HTML input path — its manifest intentionally
+  // dropped READ_MEDIA_IMAGES (see android/app/src/main/AndroidManifest.xml
+  // comment), so Camera.pickImages would fail there without a native
+  // rebuild + Play Store re-submit. If multi-select turns out to be
+  // broken on Android too, that's the next ship: add the permission,
+  // bump native version, resubmit.
+  const openPhotoPicker = async () => {
+    try {
+      const { Capacitor } = await import('@capacitor/core');
+      if (Capacitor.getPlatform() !== 'ios') {
+        fileRef.current?.click();
+        return;
+      }
+      const { Camera } = await import('@capacitor/camera');
+      // limit=0 means "no cap" on iOS; set a sane 10 since chat lists
+      // start to feel heavy beyond that anyway.
+      const result = await Camera.pickImages({ limit: 10, quality: 92 });
+      const photos = result?.photos || [];
+      if (photos.length === 0) return;
+      const files: File[] = [];
+      for (const p of photos) {
+        // webPath is a blob: URL the WebView can fetch directly. format
+        // comes back as 'jpeg'/'png'/'heic' etc. — map to a mimetype so
+        // the presign server accepts it.
+        try {
+          const resp = await fetch(p.webPath!);
+          const blob = await resp.blob();
+          const ext = (p.format || 'jpg').toLowerCase().replace('jpeg', 'jpg');
+          const name = `photo-${Date.now()}-${files.length}.${ext}`;
+          const mime = blob.type || (
+            ext === 'heic' ? 'image/heic'
+              : ext === 'png' ? 'image/png'
+              : 'image/jpeg'
+          );
+          files.push(new File([blob], name, { type: mime }));
+        } catch (err) {
+          console.warn('[chat] pickImages fetch failed', err);
+        }
+      }
+      if (files.length === 0) return;
+      await uploadImageFiles(files);
+    } catch (err: any) {
+      // User cancel on iOS throws — don't surface as an error.
+      const msg = String(err?.message || err || '');
+      if (msg.toLowerCase().includes('cancel') || msg.toLowerCase().includes('user denied')) return;
+      console.error('[chat] pickImages failed', err);
+      // Fall back to the HTML input if the native picker misfires.
+      fileRef.current?.click();
+    }
+  };
+
   // Paste from clipboard — this is how the iOS GIF keyboard delivers a GIF
   // into the input. Also handles screenshot paste from the OS clipboard.
   const onPaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -538,7 +596,7 @@ const MessageComposer: React.FC<MessageComposerProps> = ({
             <div className="divide-y divide-line-default/5">
               <button
                 type="button"
-                onClick={() => { setPlusOpen(false); fileRef.current?.click(); }}
+                onClick={() => { setPlusOpen(false); openPhotoPicker(); }}
                 className="w-full text-left px-4 py-3 flex items-center gap-3 hover:bg-line-default/[0.04]"
               >
                 <span className="flex-shrink-0 w-9 h-9 rounded-lg bg-rose-600 text-white flex items-center justify-center">

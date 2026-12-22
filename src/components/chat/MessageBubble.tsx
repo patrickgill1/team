@@ -898,7 +898,16 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
         {/* Image-only message — render the image standalone (no
             wrapping bubble shell). When the message ALSO has text,
             the images already render inside the text bubble above
-            and we skip this block. */}
+            and we skip this block.
+            Explicit w-64 (solo: w-auto) because the MessageBubble
+            wrapper is max-w-[78%] with items-end/start — flex children
+            shrink to intrinsic width, and an image-only message has
+            NO text to drive intrinsic width, so w-full collapses to 0
+            and aspect-square inherits 0 height. Fixed-width grid
+            matches iMessage's photo bubble proportions (~256px) and
+            renders consistently regardless of flex context. Patrick
+            2026-12-21: 4-photo send showed up as an invisible bubble
+            next to a "Just now" timestamp. */}
         {images.length > 0 && !message.content && (
           <div
             onTouchStart={handleTouchStart}
@@ -906,7 +915,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
             onTouchEnd={handleTouchEnd}
             onTouchCancel={handleTouchEnd}
             onContextMenu={(e) => { e.preventDefault(); setActionsOpen(true); }}
-            className={`grid gap-1 ${images.length === 1 ? '' : 'grid-cols-2'} max-w-full select-none`}
+            className={`grid gap-1 ${images.length === 1 ? 'w-auto' : 'grid-cols-2 w-64'} max-w-full select-none`}
             style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' } as React.CSSProperties}
           >
             {images.map((img, i) => (

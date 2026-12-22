@@ -275,12 +275,23 @@ const MessageComposer: React.FC<MessageComposerProps> = ({
       if (photos.length === 0) return;
       const files: File[] = [];
       for (const p of photos) {
-        // webPath is a blob: URL the WebView can fetch directly. format
-        // comes back as 'jpeg'/'png'/'heic' etc. — map to a mimetype so
-        // the presign server accepts it.
         try {
-          const resp = await fetch(p.webPath!);
+          // Use Capacitor.convertFileSrc on the NATIVE path, not the
+          // webPath. iosScheme is set to 'https' in capacitor.config.ts,
+          // but pickImages often returns webPath as a capacitor://
+          // URL — the cross-scheme fetch comes back as an empty blob
+          // without erroring, so uploads "succeed" with 0 bytes and the
+          // image never renders in the thread. convertFileSrc builds
+          // the URL against the ACTIVE scheme so the WebView can read it.
+          const nativePath = p.path || p.webPath || '';
+          if (!nativePath) continue;
+          const src = p.path ? Capacitor.convertFileSrc(p.path) : nativePath;
+          const resp = await fetch(src);
           const blob = await resp.blob();
+          if (blob.size === 0) {
+            console.warn('[chat] pickImages returned empty blob for', p.path || p.webPath);
+            continue;
+          }
           const ext = (p.format || 'jpg').toLowerCase().replace('jpeg', 'jpg');
           const name = `photo-${Date.now()}-${files.length}.${ext}`;
           const mime = blob.type || (
@@ -290,10 +301,13 @@ const MessageComposer: React.FC<MessageComposerProps> = ({
           );
           files.push(new File([blob], name, { type: mime }));
         } catch (err) {
-          console.warn('[chat] pickImages fetch failed', err);
+          console.warn('[chat] pickImages file read failed', err);
         }
       }
-      if (files.length === 0) return;
+      if (files.length === 0) {
+        alert('Could not read the selected photos. Try again or restart the app.');
+        return;
+      }
       await uploadImageFiles(files);
     } catch (err: any) {
       // User cancel on iOS throws — don't surface as an error.

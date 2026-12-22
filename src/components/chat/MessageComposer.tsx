@@ -257,17 +257,28 @@ const MessageComposer: React.FC<MessageComposerProps> = ({
   // Android stays on the HTML input path — its manifest intentionally
   // dropped READ_MEDIA_IMAGES (see android/app/src/main/AndroidManifest.xml
   // comment), so Camera.pickImages would fail there without a native
-  // rebuild + Play Store re-submit. If multi-select turns out to be
-  // broken on Android too, that's the next ship: add the permission,
-  // bump native version, resubmit.
-  const openPhotoPicker = async () => {
+  // rebuild + Play Store re-submit.
+  //
+  // IMPORTANT: platform check MUST be synchronous. Android (and most
+  // non-iOS) WebViews block a programmatic click() on <input type="file">
+  // if it happens outside the direct user-gesture frame — awaiting
+  // import('@capacitor/core') pushes the click to a microtask and the
+  // picker silently refuses to open. Use window.Capacitor (injected by
+  // the native shell at startup) so the branch is sync.
+  const openPhotoPicker = () => {
+    const platform = (window as any).Capacitor?.getPlatform?.() || 'web';
+    if (platform !== 'ios') {
+      // Fire synchronously — stays inside the trusted user-gesture.
+      fileRef.current?.click();
+      return;
+    }
+    // iOS path can safely go async — PHPicker doesn't need a
+    // user-gesture file-input click, it opens the view controller
+    // directly via native bridge.
+    void (async () => {
     try {
-      const { Capacitor } = await import('@capacitor/core');
-      if (Capacitor.getPlatform() !== 'ios') {
-        fileRef.current?.click();
-        return;
-      }
       const { Camera } = await import('@capacitor/camera');
+      const { Capacitor } = await import('@capacitor/core');
       // limit=0 means "no cap" on iOS; set a sane 10 since chat lists
       // start to feel heavy beyond that anyway.
       const result = await Camera.pickImages({ limit: 10, quality: 92 });
@@ -317,6 +328,7 @@ const MessageComposer: React.FC<MessageComposerProps> = ({
       // Fall back to the HTML input if the native picker misfires.
       fileRef.current?.click();
     }
+    })();
   };
 
   // Paste from clipboard — this is how the iOS GIF keyboard delivers a GIF

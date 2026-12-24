@@ -73,11 +73,16 @@ export async function initNativeShell(): Promise<void> {
           try {
             const { StatusBar } = await import('@capacitor/status-bar');
             await StatusBar.hide();
-            // Drop the padding class immediately — iOS doesn't always
-            // recompute env(sar) fast enough for our resize listener to
-            // catch it, so without this the body stays padded and leaves
-            // a wasted ~44px strip on the right after the pill is gone.
+            // Drop the padding class AND flip on ios-side-pill-hidden,
+            // which overrides --gk-safe-right to 0px. iOS keeps reporting
+            // env(safe-area-inset-right) > 0 for the physical hardware
+            // cutout even after the status bar is hidden, so anything
+            // still reading --gk-safe-right (TeamChat container, More
+            // sheet, top chrome right padding, bottom tab paddingRight)
+            // would stay inset by 44px and leave a dead strip on the
+            // right. Zeroing the var reclaims that strip app-wide.
             document.body.classList.remove('ios-side-pill');
+            document.body.classList.add('ios-side-pill-hidden');
           } catch (err) {
             console.warn('StatusBar.hide failed on side-pill detect', err);
             // Keep the padding class as fallback so content stays clear

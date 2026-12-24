@@ -238,6 +238,18 @@ body.platform-ios.ios-side-pill {
 }
 body.platform-ios.ios-side-pill .safe-right { padding-right: 0; }
 
+/* After detectSidePill() succeeds in hiding the iOS status bar on
+   iPhone Duo, iOS KEEPS reporting env(safe-area-inset-right) > 0 for
+   the physical hardware cutout — so anything reading --gk-safe-right
+   (TeamChat container's right inset, hamburger More sheet's right
+   inset, top chrome / bottom tab bar right paddings) would stay
+   locked at 44px and leave a dead strip on the right edge of the
+   screen even though there's no pill to clear. Override the var to 0
+   app-wide so the reclaimed width is usable. */
+body.platform-ios.ios-side-pill-hidden {
+  --gk-safe-right: 0px;
+}
+
 .safe-top { padding-top: var(--gk-safe-top); }
 .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
 .safe-right { padding-right: var(--gk-safe-right); }

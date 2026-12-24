@@ -97,6 +97,39 @@ export async function initNativeShell(): Promise<void> {
   window.addEventListener('resize', detectSidePill);
   window.addEventListener('orientationchange', detectSidePill);
 
+  // TEMP DEBUG — iPhone Duo diagnostic overlay. Shows viewport, raw
+  // safe-area insets, computed --gk-safe-right, and body classes so
+  // we can see what iOS is actually reporting + whether CSS fixes are
+  // landing. Remove once the Duo layout is confirmed correct.
+  try {
+    if (Capacitor.getPlatform() === 'ios') {
+      const dbg = document.createElement('div');
+      dbg.id = 'gk-duo-debug';
+      dbg.style.cssText = 'position:fixed;top:5px;left:5px;background:rgba(220,38,38,0.95);color:#fff;padding:5px 7px;z-index:99999;font-size:10px;font-family:ui-monospace,monospace;pointer-events:none;max-width:60vw;line-height:1.3;border-radius:4px;';
+      document.body.appendChild(dbg);
+      const update = () => {
+        const probe = document.createElement('div');
+        probe.style.cssText = 'position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);';
+        document.body.appendChild(probe);
+        const cs = getComputedStyle(probe);
+        const sat = parseFloat(cs.paddingTop) || 0;
+        const sar = parseFloat(cs.paddingRight) || 0;
+        const sab = parseFloat(cs.paddingBottom) || 0;
+        const sal = parseFloat(cs.paddingLeft) || 0;
+        probe.remove();
+        const bodyCS = getComputedStyle(document.body);
+        const varSar = bodyCS.getPropertyValue('--gk-safe-right').trim();
+        const bodyPadRight = bodyCS.paddingRight;
+        const docW = document.documentElement.clientWidth;
+        const classes = document.body.className.split(' ').filter((c) => c.includes('side-pill') || c.includes('platform-')).join(' ');
+        dbg.textContent = `w=${window.innerWidth} docW=${docW} h=${window.innerHeight} sa(t/r/b/l)=${sat}/${sar}/${sab}/${sal} var=${varSar} bodyPR=${bodyPadRight} cls=[${classes}]`;
+      };
+      update();
+      window.addEventListener('resize', update);
+      setInterval(update, 1000);
+    }
+  } catch { /* ignore */ }
+
   if (!Capacitor.isNativePlatform()) return;
 
   try {

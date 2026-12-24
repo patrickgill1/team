@@ -167,10 +167,15 @@ const BackfillConfirmModal: React.FC<Props> = ({ teamId, isOpen, triggerSource, 
             </p>
           )}
 
-          {!loading && preview && alreadyBackfilled && (
+          {/* alreadyBackfilled && nothing new: original "all caught up"
+              state. alreadyBackfilled && new lines: coach's "rescan"
+              re-run is finding missing badges accrued since the first
+              backfill — surface them exactly like the first-enable
+              flow so they can be granted. */}
+          {!loading && preview && alreadyBackfilled && nothingToGrant && (
             <div className="text-center py-6">
-              <p className="text-sm font-bold text-ink-primary">Retro credit already applied.</p>
-              <p className="mt-1 text-[13px] text-ink-primary/60">Nothing to do here.</p>
+              <p className="text-sm font-bold text-ink-primary">Everything is caught up.</p>
+              <p className="mt-1 text-[13px] text-ink-primary/60">No missing badges to grant right now.</p>
             </div>
           )}
 
@@ -185,7 +190,7 @@ const BackfillConfirmModal: React.FC<Props> = ({ teamId, isOpen, triggerSource, 
             </div>
           )}
 
-          {!loading && preview && !alreadyBackfilled && !nothingToGrant && (
+          {!loading && preview && !nothingToGrant && (
             <div className="animate-in fade-in duration-300">
               {/* Totals */}
               <div className="grid grid-cols-3 gap-2 mb-4">
@@ -206,7 +211,7 @@ const BackfillConfirmModal: React.FC<Props> = ({ teamId, isOpen, triggerSource, 
 
         {/* Sticky action bar */}
         <div className="px-5 pt-3 pb-4 border-t border-line-default/10 bg-surface-elevated flex flex-col gap-2">
-          {!loading && preview && !alreadyBackfilled && (
+          {!loading && preview && !nothingToGrant && (
             <button
               type="button"
               onClick={() => commit(false)}
@@ -215,8 +220,8 @@ const BackfillConfirmModal: React.FC<Props> = ({ teamId, isOpen, triggerSource, 
             >
               {committing
                 ? 'Applying...'
-                : nothingToGrant
-                  ? (triggerSource === 'first_enable' ? 'Turn on XP' : 'Close')
+                : alreadyBackfilled
+                  ? `Grant ${totals!.badges} missing badge${totals!.badges === 1 ? '' : 's'}`
                   : `Apply retro credit${totals ? ` (+${totals.xp} XP)` : ''}`}
             </button>
           )}

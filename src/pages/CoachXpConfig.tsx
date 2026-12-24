@@ -10,6 +10,7 @@ import AppIcon from '../components/common/AppIcon';
 import type { Player } from '../types';
 import { computeXpLevel } from '../utils/xpLevel';
 import { XP_SOURCE_LABELS, XpSourceKey } from '../utils/xpSource';
+import BackfillConfirmModal from '../components/coach/BackfillConfirmModal';
 
 /**
  * Coach XP Config — /coach/xp
@@ -177,6 +178,8 @@ const CoachXpConfigInner: React.FC = () => {
   }, [selectedTeam]);
 
   const [enabled, setEnabled] = useState<boolean>(initialEnabled);
+  const [rescanOpen, setRescanOpen] = useState(false);
+  const [rescanSummary, setRescanSummary] = useState<{ xpGranted: number; badgesGranted: number; playerCount: number } | null>(null);
   const [sources, setSources] = useState<PendingSources>(initialSources);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -380,6 +383,56 @@ const CoachXpConfigInner: React.FC = () => {
               <AppIcon name="arrow-right" className="w-4 h-4 text-ink-primary/40 shrink-0" />
             </div>
           </Link>
+        )}
+
+        {/* Rescan badges — coach-triggered re-run of the retro-XP
+            backfill. Scans every player for missing first-stat, POTM,
+            streak, and perfect-attendance badges they've already
+            earned and stamps them. Deterministic sourceRefs on the
+            worker side keep re-runs idempotent (already-granted
+            badges 409 and are skipped). Lives here, not under a
+            feature flag, because "something slipped through" is a
+            coach-recoverable problem — they shouldn't have to wait
+            for a dev to notice. */}
+        {enabled && (
+          <>
+            <button
+              type="button"
+              onClick={() => { setRescanSummary(null); setRescanOpen(true); }}
+              className="w-full text-left rounded-2xl bg-surface-elevated ring-1 ring-line-default/15 p-4 sm:p-5 hover:ring-amber-400/40 transition min-h-[44px]"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
+                    <path d="M12 2l3 7h7l-5.5 4.5L18 21l-6-4-6 4 1.5-7.5L2 9h7z" />
+                  </svg>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-bold text-ink-primary">Rescan badges</p>
+                  <p className="mt-0.5 text-[12px] text-ink-primary/60 leading-snug">
+                    Check every player for missing badges and stamp any that got skipped.
+                  </p>
+                  {rescanSummary && (
+                    <p className="mt-1 text-[11px] font-bold text-amber-400">
+                      {rescanSummary.badgesGranted > 0
+                        ? `Granted ${rescanSummary.badgesGranted} badge${rescanSummary.badgesGranted === 1 ? '' : 's'} (+${rescanSummary.xpGranted} XP)`
+                        : 'Nothing to grant. Everything is caught up.'}
+                    </p>
+                  )}
+                </div>
+                <AppIcon name="arrow-right" className="w-4 h-4 text-ink-primary/40 shrink-0" />
+              </div>
+            </button>
+            {selectedTeamId && (
+              <BackfillConfirmModal
+                teamId={selectedTeamId}
+                isOpen={rescanOpen}
+                triggerSource="post_enable"
+                onClose={() => setRescanOpen(false)}
+                onCommitted={(summary) => setRescanSummary(summary)}
+              />
+            )}
+          </>
         )}
 
         {/* Per-source sections — dimmed but visible when master is off, so the

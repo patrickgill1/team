@@ -6141,7 +6141,16 @@ async function handleXpBackfillCommit(req: Request, env: Env, payload: any): Pro
     return json({ ok: false, error: 'preview_failed' }, 500);
   }
 
-  if (plan.alreadyBackfilled) {
+  // 2026-12-24: `already_backfilled` is no longer a hard block. A
+  // coach can re-run the sweep any time — computeBackfillPlan already
+  // skips badges that are stamped (badges[slug] guard) and
+  // applyBackfillBadge's deterministic eventId makes re-emission a
+  // 409 ALREADY_EXISTS no-op at the event-write layer. Safe to let
+  // through so missing/new badges can be caught up. Only the empty
+  // plan case (lines.length === 0 && alreadyBackfilled) stays an
+  // early-return so the client renders a "nothing to grant" state
+  // without the coach confirming an empty commit.
+  if (plan.alreadyBackfilled && plan.lines.length === 0) {
     return json({ ok: false, error: 'already_backfilled' }, 409);
   }
 

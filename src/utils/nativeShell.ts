@@ -48,6 +48,16 @@ export async function initNativeShell(): Promise<void> {
   const detectSidePill = () => {
     try {
       if (Capacitor.getPlatform() !== 'ios') return;
+
+      // Once the status bar is hidden for this session, DO NOT re-toggle
+      // the padding class. iOS peek-from-top can briefly report env(sar)
+      // > 0 again; without this guard we'd re-pad the body and snap
+      // content back into the center every time the user peeks.
+      if (sidePillStatusBarHidden) {
+        document.body.classList.remove('ios-side-pill');
+        return;
+      }
+
       const probe = document.createElement('div');
       probe.style.cssText = 'position:fixed;top:0;left:0;visibility:hidden;pointer-events:none;padding-right:env(safe-area-inset-right);';
       document.body.appendChild(probe);
@@ -57,17 +67,22 @@ export async function initNativeShell(): Promise<void> {
       const hasSidePill = isPortrait && sar > 0;
       document.body.classList.toggle('ios-side-pill', hasSidePill);
 
-      // One-shot hide on first detection. Not re-fired on subsequent
-      // detects (iOS peek-from-top can momentarily show the bar and
-      // re-trigger detection; we don't want to fight that re-hide loop).
-      if (hasSidePill && !sidePillStatusBarHidden) {
+      if (hasSidePill) {
         sidePillStatusBarHidden = true;
         void (async () => {
           try {
             const { StatusBar } = await import('@capacitor/status-bar');
             await StatusBar.hide();
+            // Drop the padding class immediately — iOS doesn't always
+            // recompute env(sar) fast enough for our resize listener to
+            // catch it, so without this the body stays padded and leaves
+            // a wasted ~44px strip on the right after the pill is gone.
+            document.body.classList.remove('ios-side-pill');
           } catch (err) {
             console.warn('StatusBar.hide failed on side-pill detect', err);
+            // Keep the padding class as fallback so content stays clear
+            // of the pill if the hide didn't take.
+            sidePillStatusBarHidden = false;
           }
         })();
       }

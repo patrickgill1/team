@@ -31,13 +31,20 @@ export async function initNativeShell(): Promise<void> {
   // strip at the top. The pill overlays app chrome in the top-right
   // corner (search / profile / page-level action buttons).
   //
-  // The <360px media query in index.css handles the Fold cover case, but
-  // iPhone Duo is wider than that so it slips through. Here we detect by
-  // measuring the resolved env(safe-area-inset-right) at runtime: on a
-  // regular iPhone portrait the inset is 0 and nothing happens; on any
-  // device where iOS reports a non-zero right inset in portrait, we flip
-  // body.ios-side-pill and index.css applies max(env(sar), 44px) body
-  // padding so in-flow content clears the pill.
+  // On detection:
+  //   1. Hide the iOS status bar via StatusBar.hide — this reclaims the
+  //      pill zone entirely. iOS recomputes env(safe-area-inset-right)
+  //      to 0 shortly after, the next detect tick removes ios-side-pill
+  //      from body, and app content expands to the full viewport width.
+  //      Matches what Ollie (competitor soccer app) ships on iPhone Duo.
+  //   2. Until the hide takes effect (or if it fails silently on an old
+  //      iOS build), ios-side-pill + max(env(sar), 44px) body padding
+  //      in index.css keeps in-flow content left of the pill as
+  //      defense-in-depth.
+  //
+  // Normal iPhones report env(safe-area-inset-right) = 0 in portrait, so
+  // nothing fires on them — status bar stays visible, no padding applied.
+  let sidePillStatusBarHidden = false;
   const detectSidePill = () => {
     try {
       if (Capacitor.getPlatform() !== 'ios') return;
@@ -47,7 +54,23 @@ export async function initNativeShell(): Promise<void> {
       const sar = parseFloat(getComputedStyle(probe).paddingRight) || 0;
       probe.remove();
       const isPortrait = window.innerHeight > window.innerWidth;
-      document.body.classList.toggle('ios-side-pill', isPortrait && sar > 0);
+      const hasSidePill = isPortrait && sar > 0;
+      document.body.classList.toggle('ios-side-pill', hasSidePill);
+
+      // One-shot hide on first detection. Not re-fired on subsequent
+      // detects (iOS peek-from-top can momentarily show the bar and
+      // re-trigger detection; we don't want to fight that re-hide loop).
+      if (hasSidePill && !sidePillStatusBarHidden) {
+        sidePillStatusBarHidden = true;
+        void (async () => {
+          try {
+            const { StatusBar } = await import('@capacitor/status-bar');
+            await StatusBar.hide();
+          } catch (err) {
+            console.warn('StatusBar.hide failed on side-pill detect', err);
+          }
+        })();
+      }
     } catch { /* non-DOM env: skip */ }
   };
   detectSidePill();

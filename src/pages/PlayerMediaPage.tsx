@@ -528,31 +528,31 @@ const PlayerMediaPage: React.FC = () => {
       // delta share the same linkedGameId).
       if (shouldBumpGames) alreadyCountedForGame.add(pid);
       try {
-        // Skip the season-aggregate mirror + first-stat badge for
-        // trip-scoped clip credits (kept for the regulation journey).
+        // Season-aggregate mirror still skips trip-scoped credits
+        // (keeps season totals regulation-only).
         if (!clipTripId) {
           await updatePlayerStats(pid, next as any);
-          // Clip-credit can push a player across the 0→1 crossing on
-          // goals/assists (a shared player's first credited goal comes
-          // in via a tagged clip). Fire the same first-stat badge
-          // grant used by GameDay + StatsTracker.
-          try {
-            const { maybeGrantFirstStatBadges } = await import('../utils/badgeGrants');
-            void maybeGrantFirstStatBadges(
-              pid,
-              cur,
-              next,
-              {
-                existingBadges: (player as any).badges,
-                context: 'Clip credit',
-                team: selectedTeam as any,
-              },
-            );
-          } catch { /* non-fatal */ }
         }
       } catch (err) {
         console.error('Failed to update stats for player', pid, err);
       }
+      // First-stat badge grant fires for EVERY clip credit now, trip
+      // or not. 2026-12-24: Patrick's directive — "any player that
+      // deserved a badge gets a badge." A kid whose first credited
+      // goal lands on a tournament clip still earns first_goal.
+      try {
+        const { maybeGrantFirstStatBadges } = await import('../utils/badgeGrants');
+        void maybeGrantFirstStatBadges(
+          pid,
+          cur,
+          next,
+          {
+            existingBadges: (player as any).badges,
+            context: 'Clip credit',
+            team: selectedTeam as any,
+          },
+        );
+      } catch { /* non-fatal */ }
       // Also write a team-scoped 'stats' collection record so the per-team
       // aggregator (getTeamPlayerStatsMap) sees clip-credited goals/assists
       // for SHARED players. Without this, shared players get +1 to the
@@ -604,12 +604,13 @@ const PlayerMediaPage: React.FC = () => {
     // shared gameId to count against). Runs on the NEW scorer only;
     // pulls the count from the stats collection itself so it stays
     // consistent with what the aggregator sees, even across shared
-    // players and legacy rows. Skipped for trip-scoped credits (same
-    // rule as first-stat badges above).
+    // players and legacy rows.
+    // 2026-12-24: trip-scoped clip credits NO LONGER suppress hat
+    // tricks. A tournament hat trick deserves the badge the same way
+    // a regular-season one does.
     if (
       linkedGameId
       && newCredits.goalScorerId
-      && !clipTripId
       && !linkedGameId.startsWith('clip_')
       && !linkedGameId.startsWith('adjust_')
     ) {

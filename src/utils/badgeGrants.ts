@@ -37,18 +37,29 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-/** Grant the "first_X" stat badges when a stat count crosses 0→N.
- *  Called from the primary stat-write sites (GameDay finalize,
- *  StatsTracker, clip-credit reconcile). Only the FIRST goal/assist/
- *  save/clean-sheet fires the badge — subsequent games don't re-trigger.
+/** Grant the "first_X" stat badges for any player whose cumulative
+ *  stat count is > 0 and who doesn't already have the badge. Called
+ *  from every stat-write site (GameDay finalize, StatsTracker, clip-
+ *  credit reconcile, manual correction).
+ *
+ *  SELF-HEAL mode (2026-12-24): was originally gated on a prev=0 → next>0
+ *  "crossing" check, which quietly skipped the badge whenever a coach
+ *  backfilled stats out of chronological order (e.g. entering a late
+ *  game first, so prev was already > 0 by the time the real first game
+ *  got entered). Per Patrick's directive — "any player that deserved a
+ *  badge to get a badge and it always work regardless of how they are
+ *  getting their stats" — we now grant on next>0 && !existing[slug].
+ *  Deterministic sourceRef ('first-{slug}-{playerId}') keeps the
+ *  repeated calls idempotent — the worker 409s the second+ attempt so
+ *  the badge is stamped exactly once.
  *
  *  Under the hood: for each triggered badge, fires awardMicroXp with
  *  alsoStampBadge so the badge + audit + XP land atomically on the
- *  worker. Deterministic sourceRef 'first-{slug}-{playerId}' means a
- *  retry (network hiccup, offline replay, backfill) is idempotent. */
+ *  worker. The `prev` argument is retained for signature compat with
+ *  existing callers but no longer influences the gate. */
 export async function maybeGrantFirstStatBadges(
   playerId: string,
-  prev: { goals?: number; assists?: number; saves?: number; cleanSheets?: number } | null | undefined,
+  _prev: { goals?: number; assists?: number; saves?: number; cleanSheets?: number } | null | undefined,
   next: { goals?: number; assists?: number; saves?: number; cleanSheets?: number },
   ctx: { team?: Team | null; existingBadges?: Record<string, any>; context?: string; seasonId?: string } = {},
 ): Promise<void> {
@@ -61,10 +72,6 @@ export async function maybeGrantFirstStatBadges(
   if ((team as any)?.xpConfig?.enabled !== true) return;
 
   const gate = (k: XpSourceKey) => isXpSourceEnabled(team, k);
-  const prevG = prev?.goals || 0;
-  const prevA = prev?.assists || 0;
-  const prevS = prev?.saves || 0;
-  const prevC = prev?.cleanSheets || 0;
   const nextG = next.goals || 0;
   const nextA = next.assists || 0;
   const nextS = next.saves || 0;
@@ -75,16 +82,16 @@ export async function maybeGrantFirstStatBadges(
 
   type Grant = { slug: BadgeSlug; source: string };
   const grants: Grant[] = [];
-  if (gate('firstGoal') && prevG === 0 && nextG > 0 && !existing.first_goal) {
+  if (gate('firstGoal') && nextG > 0 && !existing.first_goal) {
     grants.push({ slug: 'first_goal', source: 'first_goal' });
   }
-  if (gate('firstAssist') && prevA === 0 && nextA > 0 && !existing.first_assist) {
+  if (gate('firstAssist') && nextA > 0 && !existing.first_assist) {
     grants.push({ slug: 'first_assist', source: 'first_assist' });
   }
-  if (gate('firstSave') && prevS === 0 && nextS > 0 && !existing.first_save) {
+  if (gate('firstSave') && nextS > 0 && !existing.first_save) {
     grants.push({ slug: 'first_save', source: 'first_save' });
   }
-  if (gate('firstCleanSheet') && prevC === 0 && nextC > 0 && !existing.first_clean_sheet) {
+  if (gate('firstCleanSheet') && nextC > 0 && !existing.first_clean_sheet) {
     grants.push({ slug: 'first_clean_sheet', source: 'first_clean_sheet' });
   }
   if (grants.length === 0) return;

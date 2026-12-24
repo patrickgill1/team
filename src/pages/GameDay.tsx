@@ -616,7 +616,13 @@ const GameDay: React.FC = () => {
       if (!resolvedTripId && !opts.attributionPending) {
         await updatePlayerStats(pid, nextStats);
       }
-      if (!resolvedTripId && !opts.attributionPending) void maybeGrantFirstStatBadges(
+      // 2026-12-24: badge grants fire REGARDLESS of trip/attribution
+      // scoping. Per Patrick: "any player that deserved a badge to get
+      // a badge and it always work regardless of how they are getting
+      // their stats." Season-aggregate suppression (player.stats bump
+      // above) still honors trip/attribution — that's a separate
+      // aggregation concern that keeps season totals regulation-only.
+      void maybeGrantFirstStatBadges(
         pid,
         prev,
         nextStats,
@@ -627,10 +633,8 @@ const GameDay: React.FC = () => {
           team: selectedTeam as any,
         },
       );
-      // Hat trick — 3+ goals in this single game. Uses the live
-      // counts map from the timeline scan; skipped for trip games
-      // (per the same rationale as first-stat badges above).
-      if (!resolvedTripId && !opts.attributionPending && (c.goals || 0) >= 3) {
+      // Hat trick — 3+ goals in this single game.
+      if ((c.goals || 0) >= 3) {
         const { maybeGrantHatTrick } = await import('../utils/badgeGrants');
         void maybeGrantHatTrick(pid, eventId!, c.goals, {
           existingBadges: freshBadges,

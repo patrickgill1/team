@@ -217,15 +217,17 @@ const StatsTracker: React.FC<StatsTrackerProps> = ({
       if (!resolvedTripId && !attributionFailed) {
         await updatePlayerStats(selectedPlayer, updatedStats);
       }
-      // Fire first-stat badges on 0→N crossings. Non-fatal.
-      // 2026-07-14: skipGrants suppresses this for catch-up / historical
-      // entries so a coach filling in past games doesn't burn the
-      // player's real "first goal" moment. Stats still land; XP+badges
-      // just don't fire.
-      // Trip stats also suppress badges so a kid's "first goal" moment
-      // isn't burned on a tournament goal.
-      // Attribution failure ALSO suppresses badges (see comment above).
-      if (!skipGrants && !resolvedTripId && !attributionFailed) {
+      // Fire first-stat badges + hat-trick. Non-fatal.
+      // 2026-12-24: suppression narrowed to the coach's explicit
+      // skipGrants opt-out only. Trip-scoped + attribution-pending
+      // stats USED to also suppress badges; Patrick's directive is
+      // now "any player that deserved a badge gets a badge, regardless
+      // of how they got their stats" — tournament goals fire first_goal,
+      // and a hat trick in a trip game celebrates like any other.
+      // Badges are self-healing (badgeGrants.ts dropped the 0→N
+      // crossing check in favor of next>0 + !existing) so late
+      // backfill also catches missing badges.
+      if (!skipGrants) {
         try {
           const { maybeGrantFirstStatBadges, maybeGrantHatTrick } = await import('../../utils/badgeGrants');
           void maybeGrantFirstStatBadges(

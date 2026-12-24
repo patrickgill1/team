@@ -887,8 +887,15 @@ const Navigation: React.FC = () => {
           />
           {/* Sheet — dark navy now that the app picked the dark lane.
               Matches dashboard + bottom nav so there's no light-sheet
-              flash when tapping More. */}
-          <div className="absolute bottom-0 inset-x-0 bg-gradient-to-b from-surface-base to-surface-elevated rounded-t-3xl max-h-[85vh] overflow-y-auto animate-slide-up safe-bottom">
+              flash when tapping More.
+              left:0 + inline right so the sheet clears the vertical
+              status pill on iPhone Duo / Fold cover (absolute inside
+              a fixed inset-0 backdrop, so body padding-right doesn't
+              reach it). No-op on regular iPhones. */}
+          <div
+            className="absolute bottom-0 left-0 bg-gradient-to-b from-surface-base to-surface-elevated rounded-t-3xl max-h-[85vh] overflow-y-auto animate-slide-up safe-bottom"
+            style={{ right: 'var(--gk-safe-right)' }}
+          >
             {/* Handle */}
             <div className="flex justify-center pt-3 pb-1">
               <div className="w-10 h-1 rounded-full bg-line-default/20" />

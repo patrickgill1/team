@@ -2844,7 +2844,14 @@ const TeamChat: React.FC = () => {
         // the iOS keyboard's slightly-rounded top corners. Gray bled
         // through there as two little gray quarter-circles next to the
         // composer; white makes the seam disappear.
-        className="fixed inset-x-0 flex flex-col bg-surface-elevated z-10 overflow-hidden"
+        //
+        // left-0 (not inset-x-0): right is set inline below so the
+        // container clears the vertical status pill on iPhone Duo /
+        // Fold cover. inset-x-0 would pin right:0 to the viewport
+        // edge, placing the chat header's new-message button + SEARCH
+        // chip under the pill (body padding-right doesn't affect
+        // fixed descendants).
+        className="fixed left-0 flex flex-col bg-surface-elevated z-10 overflow-hidden"
         style={{
           // Chrome height = env(safe-area-inset-top) + h-14 since the
           // AppDelegate native strip was removed (v3.2.42) and the
@@ -2855,6 +2862,7 @@ const TeamChat: React.FC = () => {
           // back to chats': the back button at the top of the chat
           // view was literally hidden under the GoalKickr header.
           top: 'calc(var(--gk-safe-top) + 3.5rem)',
+          right: 'var(--gk-safe-right)',
           // Explicit height from window.innerHeight (in CSS pixels).
           // For threads view, also subtract the bottom tab bar height.
           // Subtract the safe-area too so the bottom edge still lands

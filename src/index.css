@@ -226,6 +226,18 @@ body.platform-android {
   body.platform-ios .safe-right { padding-right: 0; }
 }
 
+/* iPhone Duo (and any iOS foldable wider than 360px) — same vertical
+   status pill as the Fold cover, but the viewport is too wide for the
+   max-width rule above. nativeShell.ts detectSidePill() probes
+   env(safe-area-inset-right) at boot/resize/orientationchange and sets
+   this class whenever iOS reports a non-zero right inset in portrait.
+   Regular iPhones report 0 there so this stays off on them. */
+body.platform-ios.ios-side-pill {
+  --gk-safe-right: max(env(safe-area-inset-right), 44px);
+  padding-right: var(--gk-safe-right);
+}
+body.platform-ios.ios-side-pill .safe-right { padding-right: 0; }
+
 .safe-top { padding-top: var(--gk-safe-top); }
 .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
 .safe-right { padding-right: var(--gk-safe-right); }

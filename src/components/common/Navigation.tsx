@@ -599,13 +599,19 @@ const Navigation: React.FC = () => {
           "let the photo bleed through" tension. Chrome reads as
           iOS chrome, end of debate. */}
       <header className="lg:hidden fixed top-0 inset-x-0 z-40 safe-top bg-surface-input">
-        {/* safe-right pads the mobile header's inner row off the right
-            edge so the GoalKickr avatar/bell/search clear iOS's clock +
-            signal pill on the iPhone Fold cover screen (vertical pill
-            that env(safe-area-inset-right) under-reports). No-op on
-            every regular iPhone — safe-right resolves to the native
-            inset there, which is 0. */}
-        <div className="flex items-center gap-2 pl-3 pr-3 h-14 bg-surface-input safe-right">
+        {/* Inline paddingRight (not the .safe-right utility) because
+            this row is inside a POSITION:FIXED header — body-level
+            padding-right (applied when ios-side-pill is on for iPhone
+            Fold cover / iPhone Duo) doesn't push fixed descendants, and
+            the .safe-right utility is nulled when body padding is
+            active to avoid double-padding flow children. Reading the
+            CSS var directly keeps the icons clear of iOS's vertical
+            status pill on foldables, and is a no-op on every regular
+            iPhone where --gk-safe-right resolves to 0. */}
+        <div
+          className="flex items-center gap-2 pl-3 h-14 bg-surface-input"
+          style={{ paddingRight: 'max(0.75rem, var(--gk-safe-right))' }}
+        >
           {/* Brand — use only checked-in official art. A separate
               light-mode wordmark can be dropped in once the exported
               SVG/PNG contains visible paths/pixels. */}
@@ -820,12 +826,18 @@ const Navigation: React.FC = () => {
       {!inChatConversation && (
       <nav
         className="lg:hidden fixed bottom-0 inset-x-0 z-50 bg-gradient-to-b from-surface-base to-surface-elevated border-t border-line-default/10"
-        // Use HALF the safe-area inset as bottom padding (instead of
-        // the full inset) so the tab icons sit close to the home
-        // indicator instead of floating above a tall empty strip.
-        // The home indicator still has its own clearance — it lives
-        // OVER the tab bar on iOS, not inside it.
-        style={{ paddingBottom: 'max(0px, calc(env(safe-area-inset-bottom) / 2))' }}
+        // paddingBottom: HALF the safe-area inset (not the full inset)
+        //   so the tab icons sit close to the home indicator instead
+        //   of floating above a tall empty strip. The home indicator
+        //   lives OVER the tab bar on iOS, not inside it.
+        // paddingRight: --gk-safe-right so on foldable iOS devices
+        //   (iPhone Fold cover + iPhone Duo) the rightmost tab ("More")
+        //   is pushed left of the vertical status pill. Fixed element,
+        //   so body padding-right doesn't help it — needs inline.
+        style={{
+          paddingBottom: 'max(0px, calc(env(safe-area-inset-bottom) / 2))',
+          paddingRight: 'var(--gk-safe-right)',
+        }}
       >
         <div className="flex justify-around items-center h-11 max-w-md mx-auto">
           {bottomTabs.map(tab => {

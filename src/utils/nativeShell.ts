@@ -25,6 +25,35 @@ export async function initNativeShell(): Promise<void> {
     document.body.classList.add(`platform-${platform}`);
   } catch { /* SSR / non-Capacitor env: skip */ }
 
+  // Side-pill detection — iPhone Fold cover screen + iPhone Duo (and any
+  // future foldable iOS device) render the status bar as a vertical pill
+  // on the RIGHT EDGE of the screen rather than the usual horizontal
+  // strip at the top. The pill overlays app chrome in the top-right
+  // corner (search / profile / page-level action buttons).
+  //
+  // The <360px media query in index.css handles the Fold cover case, but
+  // iPhone Duo is wider than that so it slips through. Here we detect by
+  // measuring the resolved env(safe-area-inset-right) at runtime: on a
+  // regular iPhone portrait the inset is 0 and nothing happens; on any
+  // device where iOS reports a non-zero right inset in portrait, we flip
+  // body.ios-side-pill and index.css applies max(env(sar), 44px) body
+  // padding so in-flow content clears the pill.
+  const detectSidePill = () => {
+    try {
+      if (Capacitor.getPlatform() !== 'ios') return;
+      const probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;top:0;left:0;visibility:hidden;pointer-events:none;padding-right:env(safe-area-inset-right);';
+      document.body.appendChild(probe);
+      const sar = parseFloat(getComputedStyle(probe).paddingRight) || 0;
+      probe.remove();
+      const isPortrait = window.innerHeight > window.innerWidth;
+      document.body.classList.toggle('ios-side-pill', isPortrait && sar > 0);
+    } catch { /* non-DOM env: skip */ }
+  };
+  detectSidePill();
+  window.addEventListener('resize', detectSidePill);
+  window.addEventListener('orientationchange', detectSidePill);
+
   if (!Capacitor.isNativePlatform()) return;
 
   try {
